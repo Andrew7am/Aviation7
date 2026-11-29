@@ -302,13 +302,18 @@ export function priceReview(rows: ProfitSheetRow[], ledger: Ticket[], opts: Pric
  */
 export interface PriceTotal {
   req: string; currency: string; tickets: number;
-  /** What operations paid: their Net Cost, less their Refund Amount. */
+  /** What operations paid: their Net Cost, less their Refund Amount - all of
+   *  their sheet, compared or not (KSAML2779, 29 Nov 2026: 4,007 on their
+   *  sheet read 3,987 because two 10.00 rows were not in our books yet). */
   charged: number;
+  /** Their part of it on lines not compared: nothing of ours to set it against
+   *  yet. charged = net + commission + aviation + uncompared. */
+  uncompared: number;
   /** What it cost us: sales less refunds, after commission. */
   net: number;
   /** The supplier's commission, less what refunds took back. */
   commission: number;
-  /** The team's part: markup + below price + refunds. charged = net + commission + aviation. */
+  /** The team's part: markup + below price + refunds. charged = net + commission + aviation + uncompared. */
   aviation: number;
   /** Sales alone: the fares, and what operations was given for them. */
   price: number; toOps: number;
@@ -329,10 +334,13 @@ export function priceTotals(lines: PriceLine[], byRequest = true): PriceTotal[] 
   for (const l of lines) {
     const req = byRequest ? (l.req || '(no request)') : 'ALL';
     const k = `${req}|${l.currency}`;
-    const t = m.get(k) ?? { req, currency: l.currency, tickets: 0, charged: 0, net: 0, commission: 0, aviation: 0,
+    const t = m.get(k) ?? { req, currency: l.currency, tickets: 0, charged: 0, uncompared: 0, net: 0, commission: 0, aviation: 0,
       price: 0, toOps: 0, markup: 0, belowPrice: 0, refunds: 0, profit: 0, counts: {} };
     t.counts[l.result] = (t.counts[l.result] ?? 0) + 1;
-    if (l.result !== 'NOT_COMPARED') {
+    if (l.result === 'NOT_COMPARED') {
+      const theirs = (l.kind === 'SALE' ? 1 : -1) * (l.toOps || 0);
+      t.charged += theirs; t.uncompared += theirs;
+    } else {
       if (l.kind === 'SALE') {
         t.tickets += Math.max(1, l.docs.length);
         t.charged += l.toOps; t.net += l.net!; t.price += l.price!; t.toOps += l.toOps;
@@ -344,7 +352,7 @@ export function priceTotals(lines: PriceLine[], byRequest = true): PriceTotal[] 
     }
     m.set(k, t);
   }
-  return [...m.values()].map(t => ({ ...t, charged: r2(t.charged), net: r2(t.net), commission: r2(t.commission),
+  return [...m.values()].map(t => ({ ...t, charged: r2(t.charged), uncompared: r2(t.uncompared), net: r2(t.net), commission: r2(t.commission),
     aviation: r2(t.aviation), price: r2(t.price), toOps: r2(t.toOps), markup: r2(t.markup), belowPrice: r2(t.belowPrice),
     refunds: r2(t.refunds), profit: r2(t.commission + t.aviation) }))
     .sort((a, b) => a.req.localeCompare(b.req) || a.currency.localeCompare(b.currency));

@@ -231,5 +231,18 @@ console.log('\n11. A sale later refunded: their row turned Cancelled/Refunded (K
   check('...never the sale twice', two.filter(l => l.kind === 'SALE').length, 1);
 }
 
+console.log('\n12. Charged to operations is all of their sheet (KSAML2779, 29 Nov 2026)');
+{
+  // Four compared at 3,987.00, and two 10.00 rows not in our books yet: their sheet says 4,007.00.
+  const rows = [row({ net_cost: 1012, currency: 'SAR' }), row({ record_id: 'r2', serials: ['4862607005'], net_cost: 10, currency: 'SAR' })];
+  const [t] = priceTotals(priceReview(rows, [tk({ amount: 925, commission: 0, totalDoc: 925, currency: 'SAR' })]), false);
+  check('charged = 1,012 + 10, the line not compared included', [t.charged, t.uncompared], [1022, 10]);
+  check('...and still adds up: net + commission + aviation + not compared', Math.round((t.net + t.commission + t.aviation + t.uncompared) * 100) / 100, t.charged);
+  // Those two 10.00 rows were free reissues, in our books at 0.00: compared, the 10.00 the team's.
+  const free = priceReview([row({ status: 'Reissue', serials: ['4862607005'], net_cost: 10, currency: 'SAR' })],
+    [tk({ ticketNo: '4862607005', amount: 0, commission: 0, totalDoc: 0, currency: 'SAR' })]);
+  check('a free reissue at 0.00 in ours is compared: 10.00 markup', free.map(l => [l.result, l.net, l.toOps, l.markup]), [['MARKUP', 0, 10, 10]]);
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

@@ -137,6 +137,7 @@ export const PriceReview: React.FC<{
     const total = (t: PriceTotal) => ({
       'Request': t.req, 'Currency': t.currency, 'Tickets compared': t.tickets,
       'Charged to operations': t.charged, 'Our net': t.net, 'Commission': t.commission, 'Aviation profit': t.aviation,
+      'Not compared yet (their figure)': t.uncompared,
       'Our profit (commission + aviation)': t.profit,
       'Aviation: markup': t.markup, 'Aviation: given below the price': t.belowPrice, 'Aviation: refunds kept (+) / given over (-)': t.refunds,
       ...Object.fromEntries(ORDER.map(r => [RESULT_LABEL[r], t.counts[r] ?? 0])),
@@ -151,7 +152,7 @@ export const PriceReview: React.FC<{
     XLSX.utils.sheet_add_aoa(summary, [[],
       ['Scope', scope], ['Before 9 Nov', `Before ${PROFIT_FROM} their Net Cost was the cost: those tickets are added up but never asked about and never hold a file`],
       ['Their figures', 'Net Cost (given to operations) and Refund Amount, from their sheet as last uploaded'],
-      ['Charged to operations', 'Our net + commission + aviation profit, after refunds'],
+      ['Charged to operations', 'All of their sheet: our net + commission + aviation profit, after refunds, + their figure on lines not compared yet'],
       ['Aviation profit', 'Markup above the ticket price, less anything given below it, plus what refunds left with the team'],
       ['Our profit', 'Commission + aviation profit = charged to operations - our net'],
       ['Rounding', 'A difference of 1.00 or less is taken as none'],
@@ -226,7 +227,10 @@ export const PriceReview: React.FC<{
                   ['Charged to operations', fmt(t.charged), 'text-slate-900', '='],
                   ['Our net', fmt(t.net), '', '+'],
                   ['Commission', fmt(t.commission), t.commission < 0 ? 'text-red-600' : 'text-sky-700', '+'],
-                  ['Aviation profit', signed(t.aviation), t.aviation < 0 ? 'text-red-600' : 'text-emerald-700', ''],
+                  ['Aviation profit', signed(t.aviation), t.aviation < 0 ? 'text-red-600' : 'text-emerald-700', t.uncompared ? '+' : ''],
+                  /* Their figure for lines with nothing of ours to set it
+                     against yet: in what operations was charged, so said. */
+                  ...(t.uncompared ? [['Not compared yet', fmt(t.uncompared), 'text-slate-500', ''] as const] : []),
                 ] as const).map(([label, v, tone, op]) => (
                   <React.Fragment key={label}>
                     <div className="bg-slate-50 rounded px-3 py-2 min-w-[140px] flex-1">

@@ -47,7 +47,7 @@ export function totalInSar(totals: PriceTotal[]): (PriceTotal & { left: string[]
   for (const t of parts) for (const [r, n] of Object.entries(t.counts)) counts[r as keyof typeof counts] = (counts[r as keyof typeof counts] ?? 0) + (n ?? 0);
   return {
     req: parts[0].req, currency: 'SAR', tickets: parts.reduce((n, t) => n + t.tickets, 0),
-    charged: sum(t => t.charged), net: sum(t => t.net), commission: sum(t => t.commission), aviation: sum(t => t.aviation),
+    charged: sum(t => t.charged), uncompared: sum(t => t.uncompared), net: sum(t => t.net), commission: sum(t => t.commission), aviation: sum(t => t.aviation),
     price: sum(t => t.price), toOps: sum(t => t.toOps), markup: sum(t => t.markup), belowPrice: sum(t => t.belowPrice),
     refunds: sum(t => t.refunds), profit: sum(t => t.profit), counts,
     left: totals.filter(t => !parts.includes(t)).map(t => t.currency),

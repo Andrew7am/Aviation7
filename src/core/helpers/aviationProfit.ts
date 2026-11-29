@@ -119,7 +119,10 @@ export function aviationProfit(rows: ProfitSheetRow[], ledger: Ticket[], from = 
 
   const bySerial = new Map<string, Ticket[]>();
   for (const t of ledger) {
-    if ((t.status || '').toUpperCase() === 'FUND' || (t.amount || 0) <= 0) continue;
+    /* A free reissue is in our books at 0.00 and is ours all the same: their
+       10.00 on it is the team's (KSAML2779, 29 Nov 2026), not a ticket
+       "not in our books yet". Only refunds (below 0) are left out. */
+    if ((t.status || '').toUpperCase() === 'FUND' || (t.amount || 0) < 0) continue;
     const k = ticketMatchKey(t.ticketNo || '');
     if (k) bySerial.set(k, [...(bySerial.get(k) ?? []), t]);
   }
