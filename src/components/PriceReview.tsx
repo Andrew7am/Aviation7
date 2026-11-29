@@ -350,7 +350,7 @@ export const PriceReview: React.FC<{
                         <td className="px-2 py-1.5">
                           <div className="font-mono font-bold text-slate-700">{l.kind === 'REFUND' && <span className="font-sans text-mini text-slate-500 mr-1">Refund</span>}
                             {l.docs.length > 2 ? `${l.docs[0]} +${l.docs.length - 1}` : l.docs.join(' + ') || '—'}</div>
-                          <div className="text-mini text-slate-400">{l.member} · {l.issued} · {l.currency}{l.converted ? ' · converted at the peg' : ''}{l.writtenAs ? ` · their sheet: ${l.writtenAs}` : ''}{l.theirs
+                          <div className="text-mini text-slate-400">{l.member} · {l.issued} · {l.currency}{l.converted ? ' · converted at the peg' : ''}{l.writtenAs ? ` · their sheet: ${l.writtenAs}` : ''}{l.perTicket ? ` · their figure read per ticket (× ${l.docs.length})` : ''}{l.split ? ` · booking shared with ${l.split.join(', ')}: this file's part` : ''}{l.theirs
                             ? ` · their sheet: ${l.theirs.currency} ${fmt(l.theirs.amount)} at ${l.theirs.rate.toFixed(4)}${l.theirs.ownRate ? ' (as booked)' : ' (peg)'}` : ''}</div>
                         </td>
                         <td className="px-2 py-1.5 font-mono text-purple-700">{l.req || '—'}</td>

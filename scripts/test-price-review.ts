@@ -48,7 +48,9 @@ check('only Below net and a refund above ours block closing', [...BLOCKS_CLOSING
 console.log('\n2. What is not compared');
 check('before 9 Nov: counts only', priceReview([row({ issued_at: '2026-11-08T20:00:00Z' })], [tk({})]).length, 0);
 check('not in our books', priceReview([row({})], []).map(l => [l.result, l.why]), [['NOT_COMPARED', 'Not in our books yet']]);
-check('voided: never profit or loss', priceReview([row({})], [tk({})], { voided: ['5513727400'] }).length, 0);
+check('voided: never profit or loss - but their charge for it is said, not dropped',
+  priceReview([row({})], [tk({})], { voided: ['5513727400'] }).map(l => [l.result, l.toOps, l.profit, l.why?.startsWith('Voided in ours')]),
+  [['NOT_COMPARED', 1100, null, true]]);
 check('our AED ticket priced in SAR is compared at the peg',
   priceReview([row({ currency: 'SAR', net_cost: 1100 * 3.75 / 3.6725 })], [tk({})]).map(l => [l.result, l.converted]), [['MARKUP', true]]);
 
@@ -242,6 +244,42 @@ console.log('\n12. Charged to operations is all of their sheet (KSAML2779, 29 No
   const free = priceReview([row({ status: 'Reissue', serials: ['4862607005'], net_cost: 10, currency: 'SAR' })],
     [tk({ ticketNo: '4862607005', amount: 0, commission: 0, totalDoc: 0, currency: 'SAR' })]);
   check('a free reissue at 0.00 in ours is compared: 10.00 markup', free.map(l => [l.result, l.net, l.toOps, l.markup]), [['MARKUP', 0, 10, 10]]);
+}
+
+console.log('\n13. No row of theirs left out (29 Nov 2026)');
+{
+  // A refund on a PNR with no ticket number, charged 4,530 and never refunded.
+  const ls = priceReview([row({ serials: ['ZVXLXN'], pnr: 'ZVXLXN', status: 'Cancelled/Refunded', net_cost: 4530, currency: 'SAR' })], [], { wholeFile: true });
+  check('a booking-reference row is said, with why', ls.map(l => [l.result, l.toOps, l.why?.startsWith('No ticket number')]), [['NOT_COMPARED', 4530, true]]);
+  const [t] = priceTotals(ls, false);
+  check('...and is in what operations was charged', [t.charged, t.uncompared], [4530, 4530]);
+}
+
+console.log('\n14. Their sheet the way the team writes it (29 Nov 2026, all 375 files)');
+{
+  const sale = tk({ amount: 2410, commission: 0, totalDoc: 2410 }), back = tk({ amount: -2095, commission: 0, status: 'REFUND' });
+  // A refund row repeats the Net Cost of its Issued row: the same charge, not a second.
+  const rows = [row({ net_cost: 2410 }), row({ record_id: 'r2', status: 'Cancelled/Refunded', net_cost: 2410, refund_amount: 2095 })];
+  const [a] = priceTotals(priceReview(rows, [sale, back], { wholeFile: true }), false);
+  check('refund row repeating the Net Cost: charged 2,410 - 2,095', a.charged, 315);
+  // An Issued row with a Refund Amount and its status left as it was.
+  const [b2] = priceTotals(priceReview([row({ net_cost: 2410, refund_amount: 2095 })], [sale, back], { wholeFile: true }), false);
+  check('Issued row with a Refund Amount: the refund is taken off', b2.charged, 315);
+  // A void row carrying a Refund Amount: operations got it back.
+  const [c2] = priceTotals(priceReview([row({ net_cost: 773.5, currency: 'SAR' }), row({ record_id: 'r2', status: 'Void', net_cost: null, refund_amount: 773.5, currency: 'SAR' })],
+    [tk({ amount: 773.5, commission: 0, currency: 'SAR' })], { wholeFile: true, voided: ['5513727400'] }), false);
+  check('a voided ticket charged then given back: nothing charged', c2?.charged ?? 0, 0);
+  // One booking across two requests: each file keeps only its own rows.
+  const t1 = tk({ id: 'a', reqNum: 'UAEVP771', amount: 17920, commission: 0 }), t2 = tk({ id: 'b', ticketNo: '1949933393', reqNum: 'UAEVP858', amount: 2870, commission: 0 });
+  // the EMD row names the ticket in its EMD column, which joins the two rows into one booking
+  const both = [row({ req_num: 'UAEVP771', net_cost: 17920 }), row({ record_id: 'r2', req_num: 'UAEVP858', serials: ['1949933393'], emd: '176-5513727400', net_cost: 2870 })];
+  const f771 = priceTotals(priceReview(both, [t1, t2], { requests: ['UAEVP771'], wholeFile: true }), false)[0];
+  const f858 = priceTotals(priceReview(both, [t1, t2], { requests: ['UAEVP858'], wholeFile: true }), false)[0];
+  check('...it is one booking, cut to the file', priceReview(both, [t1, t2], { requests: ['UAEVP858'], wholeFile: true }).map(l => l.split), [['UAEVP771']]);
+  check('a booking across two files: each charged its own rows', [f771.charged, f771.net, f858.charged, f858.net], [17920, 17920, 2870, 2870]);
+  // Their rows in two currencies are said in each, never added into one.
+  const mixed = priceReview([row({ net_cost: 2510 }), row({ record_id: 'r2', net_cost: 95, currency: 'EUR' })], [tk({ amount: 2510, commission: 0 })], { wholeFile: true });
+  check('rows in AED and EUR: one line in each', mixed.map(l => [l.currency, l.toOps]).sort(), [['AED', 2510], ['EUR', 95]]);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

@@ -90,6 +90,10 @@ export interface PriceLine {
   theirs?: { currency: string; amount: number; rate: number; ownRate: boolean };
   /** Our tickets behind it, as our books have them. */
   ours?: OurPart[];
+  /** Their one figure on a row of several tickets was each ticket's: toOps is it times the tickets. */
+  perTicket?: boolean;
+  /** A booking that spans these other requests: only this file's rows are in it. */
+  split?: string[];
   /** The figures the reason was written against: change them and it is asked again. */
   fingerprint: string;
 }
@@ -155,15 +159,20 @@ export function priceReview(rows: ProfitSheetRow[], ledger: Ticket[], opts: Pric
     if (k) byDoc.set(k, [...(byDoc.get(k) ?? []), t]);
   }
   const want = new Set((opts.requests ?? []).flatMap(reqTokensOf));
+  /* A file's money is their rows for it (29 Nov 2026): a row they charge to
+     another request is that request's, even when our ticket sits in this
+     file - counted here it was counted twice, once in each. The ticket list
+     beside the review names it. Without a whole file, ours count too. */
   const inScope = (theirReq: string, docs: string[]) => !want.size
     || reqTokensOf(theirReq).some(r => want.has(r))
-    || docs.some(d => (byDoc.get(ticketMatchKey(d)) ?? []).some(t => reqTokensOf(t.reqNum || '').some(r => want.has(r))));
+    || (!opts.wholeFile && docs.some(d => (byDoc.get(ticketMatchKey(d)) ?? []).some(t => reqTokensOf(t.reqNum || '').some(r => want.has(r)))));
 
   const out: PriceLine[] = [];
-  for (const l of aviationProfit(rows, ledger, from, to, voided, { refunded: true })) {
+  for (const l of aviationProfit(rows, ledger, from, to, voided, { refunded: true, ...(opts.wholeFile && opts.requests?.length ? { only: opts.requests } : {}) })) {
     if (!inScope(l.req, l.docs)) continue;
     const base = { key: `PRICE|${l.key}`, kind: 'SALE' as const, req: l.req, member: l.member, issued: l.issued,
-      docs: l.docs, currency: l.currency, toOps: l.quoted, converted: l.converted, ours: l.ours };
+      docs: l.docs, currency: l.currency, toOps: l.quoted, converted: l.converted, ours: l.ours, ...(l.perTicket ? { perTicket: true } : {}),
+      ...(l.split ? { split: l.split } : {}) };
     /* Ours in one currency, theirs in another: a euro figure cannot be
        converted at a peg, but can at the rate the purchase was booked at. */
     const oc = l.ours?.length && (l.state === 'COUNTED' || (l.state === 'TWO_CURRENCIES' && !l.mixedSheet))
@@ -195,6 +204,13 @@ export function priceReview(rows: ProfitSheetRow[], ledger: Ticket[], opts: Pric
         continue;
       }
     }
+    /* Their rows in two currencies: said in each, never added into one. */
+    if (l.byCurrency) {
+      for (const [cur, v] of Object.entries(l.byCurrency)) out.push({ ...base, key: `${base.key}|${cur}`, currency: cur, toOps: v,
+        price: null, commission: null, net: null, markup: null, profit: null, result: 'NOT_COMPARED',
+        why: NOT_COMPARED_WHY[l.state] ?? l.state, fingerprint: `${v}` });
+      continue;
+    }
     if (l.state !== 'COUNTED' || l.cost === null) {
       out.push({ ...base, price: null, commission: null, net: null, markup: null, profit: null, result: 'NOT_COMPARED',
         why: NOT_COMPARED_WHY[l.state] ?? l.state, fingerprint: `${l.quoted}` });
@@ -209,7 +225,10 @@ export function priceReview(rows: ProfitSheetRow[], ledger: Ticket[], opts: Pric
      supplier gave us back for the same documents. */
   const refunds = new Map<string, ProfitSheetRow[]>();
   for (const r of rows) {
-    if (!/cancel|refund/i.test(r.status || '')) continue;
+    /* A refund is a refund row, or any row with a Refund Amount on it: the
+       team sometimes writes the amount and leaves the row Issued
+       (5513727210 on KSAML2771, 6,510.00, 29 Nov 2026). */
+    if (!/cancel|refund/i.test(r.status || '') && !r.refund_amount) continue;
     const d = riyadhDay(r.issued_at);
     if (d < from || (to && d > to)) continue;
     const docs = [...new Set(r.serials.map(ticketMatchKey).filter(k => k && !isBookingRef(k) && !gone.has(k)))].sort();
@@ -217,7 +236,11 @@ export function priceReview(rows: ProfitSheetRow[], ledger: Ticket[], opts: Pric
     const k = docs.join('/');
     refunds.set(k, [...(refunds.get(k) ?? []), r]);
   }
-  for (const [k, g] of refunds) {
+  for (const [k, all] of refunds) {
+    /* A file's refunds are its own rows: a refund of the same ticket written
+       under another request is that request's (KSAML1276 / KSAML1271). */
+    const g = opts.wholeFile && want.size ? all.filter(r => reqTokensOf(r.req_num).some(x => want.has(x))) : all;
+    if (!g.length) continue;
     const first = g[0], docs = k.split('/');
     if (!inScope(first.req_num, docs)) continue;
     const currency = (first.currency || '').toUpperCase();
@@ -290,6 +313,38 @@ export function priceReview(rows: ProfitSheetRow[], ledger: Ticket[], opts: Pric
       docs: [t.ticketNo || t.pnr || ''], currency: (t.currency || '').toUpperCase(), toOps: 0,
       price: r2(back + recalled), commission: r2(-recalled) || 0, net: back, markup: r2(back + recalled), profit: back,
       result: 'AV_PROFIT', converted: false, ours: [ourPart(t)], fingerprint: `${back}|${recalled}` });
+  }
+  /* Every row of theirs in scope is in what operations was charged (the
+     user, 29 Nov 2026): a row the lines above did not take - its ticket in
+     our Voids, a booking with no ticket number, a refund on a PNR - is said
+     here, not dropped. Not compared, so it holds nothing, but it counts. */
+  const taken = new Set(out.flatMap(l => l.key.replace(/^(PRICE|REFUND|AV)\|/, '').replace(/\|[A-Z]{3}$/, '').split('+')));
+  /* A refund row of theirs repeats the ticket's Net Cost beside its Issued
+     row (KSAML1145: 2,410 issued, then 2,410 again on the refund row): that
+     is the same charge, not a second one. Only its Refund Amount moves. */
+  const keysOf = (r: ProfitSheetRow) => {
+    const d = [...r.serials, ...String(r.emd || '').split(/[^0-9A-Z]+/i)].map(x => ticketMatchKey(x || '')).filter(k => k && !isBookingRef(k));
+    return d.length ? d : (r.pnr || '').toUpperCase().split(/[|,/\s]+/).filter(Boolean).map(p => `PNR:${p}`);
+  };
+  const charged = new Set(rows.filter(r => /^(issued|reissue)$/i.test((r.status || '').trim()) && (r.net_cost ?? 0) > 0).flatMap(keysOf));
+  for (const r of rows) {
+    /* On hold is never issued. A void row is nothing - unless it carries a
+       Refund Amount: operations was given that back (KSAML1928's 773.50). */
+    if (taken.has(r.record_id) || /hold/i.test(r.status || '') || (/void/i.test(r.status || '') && !r.refund_amount)) continue;
+    const restated = /cancel|refund|void/i.test(r.status || '') && (keysOf(r).some(k => charged.has(k)) || /void/i.test(r.status || ''));
+    const v = r2((restated ? 0 : r.net_cost ?? 0) - (r.refund_amount ?? 0));
+    if (Math.abs(v) < 0.005) continue;
+    const day = riyadhDay(r.issued_at);
+    if (day < from || (to && day > to) || (want.size && !reqTokensOf(r.req_num).some(x => want.has(x)))) continue;
+    const all = [...new Set([...r.serials, ...String(r.emd || '').split(/[^0-9A-Z]+/i)].map(x => ticketMatchKey(x || '')).filter(Boolean))];
+    const docs = all.filter(k => !isBookingRef(k));
+    const why = docs.length && docs.every(d => gone.has(d)) ? (v > 0 ? 'Voided in ours (Voids register); their sheet still charges operations for it' : 'Voided in ours (Voids register); their sheet gives operations this back')
+      : !docs.length ? 'No ticket number on their row (booking reference only): nothing to match it on'
+      : 'On their sheet; not matched to a ticket of ours';
+    out.push({ key: `ROW|${r.record_id}`, kind: v > 0 ? 'SALE' : 'REFUND', req: r.req_num, early: day < PROFIT_FROM,
+      member: (r.team_member || '').trim() || '(no name)', issued: day, docs: docs.length ? docs : [r.pnr || r.record_id],
+      currency: (r.currency || '').toUpperCase(), toOps: Math.abs(v), price: null, commission: null, net: null, markup: null, profit: null,
+      result: 'NOT_COMPARED', why, converted: false, fingerprint: `${v}` });
   }
   return out.sort((a, b) => a.req.localeCompare(b.req) || a.issued.localeCompare(b.issued) || a.kind.localeCompare(b.kind));
 }

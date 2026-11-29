@@ -3,6 +3,8 @@ import { ticketMatchKey, isBookingRef, BOOKING_DAYS_APART } from './ticketIdenti
 import { teamSerials } from '../parsers/teamSheet';
 import { pnrVendorOfRow, pnrVendorOfTicket } from '../integrations/airtableRequests';
 import { awaitsSupplier } from './supplierProof';
+import { reqTokensOf } from './reqTokens';
+import { withoutAvMark } from './aviationMark';
 
 /**
  * What the aviation team made on a ticket: the cost they quoted operations,
@@ -59,6 +61,11 @@ export interface ProfitLine {
   ours?: OurPart[];
   /** TWO_CURRENCIES because their own rows are in two currencies. */
   mixedSheet?: boolean;
+  /** Their figure currency by currency, where their rows are in more than one. */
+  byCurrency?: Record<string, number>;
+  /** One booking across requests, cut to the requests asked for: the other
+   *  requests' rows, and our tickets filed under them, left to their own file. */
+  split?: string[];
 }
 
 /** SAR, AED and USD are pegged: 1 USD = 3.75 SAR = 3.6725 AED. */
@@ -84,14 +91,20 @@ export function aviationProfit(rows: ProfitSheetRow[], ledger: Ticket[], from = 
   /** Sales later refunded count too: their row turned "Cancelled/Refunded",
    *  its Net Cost still what operations was charged (KSAML1145, 26 Nov 2026).
    *  For a file's money, where the refund is taken off after it. */
-  opts: { refunded?: boolean } = {}): ProfitLine[] {
+  opts: { refunded?: boolean;
+    /** Only these requests' rows count: a booking that spans another request
+     *  (a reissue here, its ticket there; EMDs here, the ticket there) keeps
+     *  only this file's part, so no row is counted in two files (29 Nov 2026). */
+    only?: string[] } = {}): ProfitLine[] {
+  const only = new Set((opts.only ?? []).flatMap(reqTokensOf));
+  const mineRow = (r: ProfitSheetRow) => !only.size || reqTokensOf(r.req_num).some(x => only.has(x));
   const gone = new Set([...voided].map(ticketMatchKey).filter(Boolean));
   const docsOf = (r: ProfitSheetRow) => [...new Set([...r.serials, ...teamSerials(r.emd || '').map(x => x.serial)]
     .map(ticketMatchKey).filter(k => k && !isBookingRef(k)))];
   const isSale = (r: ProfitSheetRow) => /^(issued|reissue)$/i.test((r.status || '').trim());
   /* A refund on a row of its own beside the Issued row is only the refund;
      the row itself turned to a refund is the sale as well. */
-  const onSaleRows = new Set(rows.filter(isSale).flatMap(docsOf));
+  const onSaleRows = new Set(rows.filter(r => isSale(r) && (r.net_cost ?? 0) > 0).flatMap(docsOf));
   const refundedSale = (r: ProfitSheetRow) => !!opts.refunded && /cancel|refund/i.test(r.status || '')
     && docsOf(r).length > 0 && !docsOf(r).some(d => onSaleRows.has(d));
   const priced = rows.filter(r => (isSale(r) || refundedSale(r)) && (r.net_cost ?? 0) > 0)
@@ -152,7 +165,12 @@ export function aviationProfit(rows: ProfitSheetRow[], ledger: Ticket[], from = 
       docs: docs.length ? docs : ours.map(t => t.ticketNo), quoted, currency,
     };
     const parts = ours.map(t => ourPart(t, currency));
-    if (currencies.length > 1) { out.push({ ...base, cost: null, profit: null, state: 'TWO_CURRENCIES', converted: false, mixedSheet: true }); continue; }
+    if (currencies.length > 1) {
+      const byCurrency: Record<string, number> = {};
+      for (const r of g) { const k = (r.currency || '').toUpperCase(); byCurrency[k] = r2((byCurrency[k] ?? 0) + (r.net_cost ?? 0)); }
+      out.push({ ...base, cost: null, profit: null, state: 'TWO_CURRENCIES', converted: false, mixedSheet: true, byCurrency });
+      continue;
+    }
     if (!ours.length) { out.push({ ...base, cost: null, profit: null, state: 'NOT_IN_BOOKS', converted: false }); continue; }
     if (ours.some(awaitsSupplier)) { out.push({ ...base, cost: null, profit: null, state: 'AWAITING_SUPPLIER', converted: false, ours: parts }); continue; }
     let converted = false, cost = 0, comm = 0, ok = true;
@@ -175,7 +193,9 @@ export function aviationProfit(rows: ProfitSheetRow[], ledger: Ticket[], from = 
     if (g.length === 1 && docs.length > 1) {
       const each = r2(quoted * docs.length);
       if (Math.abs(each - cost) < Math.abs(quoted - cost)) { quoted = each; perTicket = true; }
-    } else if (g.length > 1) {
+    }
+    const rowQ = new Map<ProfitSheetRow, number>();
+    if (g.length > 1) {
       /* The same, row by row, when the booking has other rows too: UAEVP771's
          17,920.00 on a row of three tickets is each ticket's, and the EMD rows
          added after it for each passenger joined the three into one booking. */
@@ -186,11 +206,25 @@ export function aviationProfit(rows: ProfitSheetRow[], ledger: Ticket[], from = 
         if (own.length > 1) {
           const mine = ours.filter(t => own.includes(ticketMatchKey(t.ticketNo || '')));
           const c = mine.reduce((n, t) => n + (inQuoted(t, t.amount || 0) ?? 0), 0);
-          if (mine.length && Math.abs(v * own.length - c) < Math.abs(v - c)) { q += v * own.length; perTicket = true; continue; }
+          if (mine.length && Math.abs(v * own.length - c) < Math.abs(v - c)) { q += v * own.length; rowQ.set(r, v * own.length); perTicket = true; continue; }
         }
-        q += v;
+        q += v; rowQ.set(r, v);
       }
       quoted = r2(q);
+    }
+    /* A booking across requests, cut to the file asked for: its rows' figure,
+       against our tickets filed in it - or, when none of ours is, its share. */
+    if (only.size && g.some(r => !mineRow(r)) && g.some(mineRow)) {
+      const part = r2(g.filter(mineRow).reduce((n, r) => n + (rowQ.get(r) ?? r.net_cost ?? 0), 0));
+      const here = ours.filter(t => reqTokensOf(withoutAvMark(t.reqNum || '')).some(x => only.has(x)));
+      let c2 = 0, m2 = 0;
+      if (here.length) for (const t of here) { c2 += inQuoted(t, t.amount || 0) ?? 0; m2 += inQuoted(t, t.commission || 0) ?? 0; }
+      else { const share = quoted ? part / quoted : 0; c2 = cost * share; m2 = comm * share; }
+      const split = [...new Set(g.filter(r => !mineRow(r)).map(r => r.req_num).filter(Boolean))];
+      out.push({ ...base, req: [...new Set(g.filter(mineRow).map(r => r.req_num))].join(', '), key: g.filter(mineRow).map(r => r.record_id).join('+'),
+        quoted: part, cost: r2(c2), commission: r2(m2), profit: r2(part - c2), state: 'COUNTED', converted, perTicket,
+        ours: (here.length ? here : ours).map(t => ourPart(t, currency)), split });
+      continue;
     }
     out.push({ ...base, quoted, cost: r2(cost), commission: r2(comm), profit: r2(quoted - cost), state: 'COUNTED', converted, perTicket, ours: parts });
   }
