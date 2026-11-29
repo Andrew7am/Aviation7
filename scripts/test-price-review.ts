@@ -11,6 +11,7 @@ import { compareTeamSheet } from '../src/core/helpers/teamSheetCompare';
 import { parseTeamSheet } from '../src/core/parsers/teamSheet';
 import { isAviationMarked, withoutAvMark } from '../src/core/helpers/aviationMark';
 import { inSar, totalInSar } from '../src/core/helpers/sarTotal';
+import { sheetDataIssues } from '../src/core/helpers/sheetDataIssues';
 
 let passed = 0, failed = 0;
 const check = (label: string, got: unknown, want: unknown) => {
@@ -280,6 +281,30 @@ console.log('\n14. Their sheet the way the team writes it (29 Nov 2026, all 375 
   // Their rows in two currencies are said in each, never added into one.
   const mixed = priceReview([row({ net_cost: 2510 }), row({ record_id: 'r2', net_cost: 95, currency: 'EUR' })], [tk({ amount: 2510, commission: 0 })], { wholeFile: true });
   check('rows in AED and EUR: one line in each', mixed.map(l => [l.currency, l.toOps]).sort(), [['AED', 2510], ['EUR', 95]]);
+}
+
+console.log('\n15. Data not right: the same list for the review and the bell');
+{
+  const kinds = (ls: ReturnType<typeof priceReview>, rows: ProfitSheetRow[] = []) => sheetDataIssues(ls, rows).map(i => [i.kind, i.amount]);
+  // A void still charged; one charged and given back in full is settled.
+  const vRows = [row({ net_cost: 9980 })];
+  check('void in ours, charged on theirs', kinds(priceReview(vRows, [tk({})], { wholeFile: true, voided: ['5513727400'] }), vRows), [['VOID_CHARGED', 9980]]);
+  const vBack = [row({ net_cost: 6260 }), row({ record_id: 'r2', status: 'Cancelled/Refunded', net_cost: 6260, refund_amount: 6260 })];
+  check('...charged and given back in full: nothing', kinds(priceReview(vBack, [tk({})], { wholeFile: true, voided: ['5513727400'] }), vBack), []);
+  // Refunded in ours, no Refund Amount on theirs.
+  const nr = [row({ net_cost: 2410 }), row({ record_id: 'r2', status: 'Cancelled/Refunded', net_cost: 2410 })];
+  check('refunded in ours with no Refund Amount', kinds(priceReview(nr, [tk({ amount: 2410, commission: 0 }), tk({ amount: -2095, commission: 0, status: 'REFUND' })], { wholeFile: true }), nr),
+    [['NO_REFUND_AMOUNT', 2095]]);
+  // A Refund Amount on a row left Issued, refunded in ours too.
+  const live = [row({ net_cost: 2410, refund_amount: 2095 })];
+  check('Refund Amount on a row still Issued', kinds(priceReview(live, [tk({ amount: 2410, commission: 0 }), tk({ amount: -2095, commission: 0, status: 'REFUND' })], { wholeFile: true }), live),
+    [['REFUND_ON_LIVE_ROW', 2095]]);
+  // Currency written wrong, two currencies, no ticket number.
+  check('currency written wrong', kinds(priceReview([row({ net_cost: 3960, currency: 'SAR' })], [tk({ amount: 3960, commission: 0 })])), [['CURRENCY_WRONG', 3960]]);
+  check('one booking in two currencies', kinds(priceReview([row({ net_cost: 2510 }), row({ record_id: 'r2', net_cost: 95, currency: 'EUR' })], [tk({ amount: 2510, commission: 0 })], { wholeFile: true })),
+    [['TWO_CURRENCIES', 2510]]);
+  check('no ticket number', kinds(priceReview([row({ serials: ['ZF94RO'], pnr: 'ZF94RO', status: 'Cancelled/Refunded', net_cost: 4920 })], [], { wholeFile: true })), [['NO_TICKET_NUMBER', 4920]]);
+  check('a clean ticket: nothing', kinds(priceReview([row({})], [tk({})])), []);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

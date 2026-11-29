@@ -6,6 +6,7 @@ import {
 } from '../core/helpers/priceReview';
 import type { Ticket } from '../types';
 import type { ProfitSheetRow } from '../core/helpers/aviationProfit';
+import { sheetDataIssues, DATA_ISSUE_LABEL, DATA_ISSUE_FIX, type DataIssueKind } from '../core/helpers/sheetDataIssues';
 import { PROFIT_FROM } from '../core/config/profit';
 import type { Explanation } from '../core/helpers/sheetMemory';
 import { totalInSar, useSarTotal, inSar, sarRule, AED_TO_SAR, USD_TO_AED } from '../core/helpers/sarTotal';
@@ -91,6 +92,9 @@ export const PriceReview: React.FC<{
   const rule = sarRule(totals.map(t => t.currency));
   /* The review beside the file's ticket list: what moves one from the other, named. */
   const vsBooks = useMemo(() => (books && lines ? booksVsReview(lines, books, sheet ?? []) : null), [books, lines, sheet]);
+  /* Data that cannot be right on both sides - the same list the bell keeps. */
+  const issues = useMemo(() => (lines ? sheetDataIssues(lines, sheet ?? []) : []), [lines, sheet]);
+  const [issuesOpen, setIssuesOpen] = useState(true);
   const perReq = useMemo(() => priceTotals(all, true), [all]);
   const counts = useMemo(() => {
     const m = new Map<PriceResult, number>();
@@ -163,6 +167,8 @@ export const PriceReview: React.FC<{
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(toExplain.length ? toExplain.map(line) : [{ Request: 'None' }]), 'To explain');
     const skipped = all.filter(l => l.result === 'NOT_COMPARED');
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(skipped.length ? skipped.map(line) : [{ Request: 'None' }]), 'Not compared');
+    if (issues.length) XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(issues.map(i => ({ 'What': DATA_ISSUE_LABEL[i.kind], 'Request': i.req,
+      'Ticket(s)': i.docs.join(' / '), 'Amount': i.amount, 'Currency': i.currency, 'Detail': i.detail, 'Who puts it right': DATA_ISSUE_FIX[i.kind] }))), 'Data not right');
     if (vsBooks) {
       const bk = XLSX.utils.json_to_sheet([
         { 'Ticket(s)': 'Ticket list of this file', 'Why': '', 'Ticket list': money(vsBooks.ours), 'Review': '', 'Review - ticket list': '', 'In SAR': inSar(vsBooks.ours).sar },
@@ -250,6 +256,42 @@ export const PriceReview: React.FC<{
               </div>
             </div>
           ))}
+
+          {issues.length > 0 && (
+            <div className="border border-orange-200 bg-orange-50/40 rounded">
+              <button type="button" onClick={() => setIssuesOpen(!issuesOpen)}
+                className="w-full px-3 py-2 flex items-center gap-1.5 text-left text-xs font-bold text-orange-900">
+                {issuesOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                Data not right: {issues.length}
+                <span className="font-normal text-orange-800">
+                  {' '}· {Object.entries(issues.reduce<Record<string, number>>((m, i) => ({ ...m, [i.kind]: (m[i.kind] ?? 0) + 1 }), {}))
+                    .map(([k, n]) => `${DATA_ISSUE_LABEL[k as DataIssueKind]} ${n}`).join(' · ')}
+                </span>
+              </button>
+              {issuesOpen && (
+                <div className="overflow-auto max-h-[40vh] border-t border-orange-100">
+                  <table className="w-full text-xs min-w-[760px]">
+                    <thead className="sticky top-0 bg-white"><tr className="text-micro uppercase text-slate-400 border-b border-slate-100">
+                      <th className="px-2 py-1.5 text-left">What</th><th className="px-2 py-1.5 text-left">Ticket</th>
+                      <th className="px-2 py-1.5 text-left">Request</th><th className="px-2 py-1.5 text-right">Amount</th>
+                      <th className="px-2 py-1.5 text-left">Detail, and who puts it right</th>
+                    </tr></thead>
+                    <tbody>
+                      {issues.map(i => (
+                        <tr key={i.key} className="border-b border-slate-50 align-top">
+                          <td className="px-2 py-1 font-bold text-orange-900 whitespace-nowrap">{DATA_ISSUE_LABEL[i.kind]}</td>
+                          <td className="px-2 py-1 font-mono text-slate-700">{i.docs.length > 2 ? `${i.docs[0]} +${i.docs.length - 1}` : i.docs.join(' + ')}</td>
+                          <td className="px-2 py-1 font-mono text-purple-700">{i.req || '—'}</td>
+                          <td className="px-2 py-1 text-right font-mono">{fmt(i.amount)} {i.currency}</td>
+                          <td className="px-2 py-1 text-slate-600">{i.detail} <span className="text-slate-400">{DATA_ISSUE_FIX[i.kind]}</span></td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
 
           {vsBooks && all.length > 0 && (
             <div className="border border-slate-200 rounded">

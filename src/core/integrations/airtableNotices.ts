@@ -24,7 +24,9 @@ import type { PendingTicket } from '../../types';
 import { dedupeKey } from '../helpers/pendingFromFindings';
 
 export type NoticeKind = 'REQ_CHANGED' | 'NAME' | 'CABIN' | 'REFUND' | 'VOID' | 'PRICE' | 'ONLINE_TICKET' | 'NOT_IN_BOOKS'
-  | 'REFUND_MISSING' | 'REQ_SPLIT' | 'VOID_BILLED';
+  | 'REFUND_MISSING' | 'REQ_SPLIT' | 'VOID_BILLED'
+  /** Their sheet and our books cannot both be right (sheetDataIssues.ts). */
+  | 'SHEET_DATA';
 
 export interface Notice {
   kind: NoticeKind;

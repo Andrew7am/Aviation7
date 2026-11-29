@@ -81,6 +81,9 @@ export interface PriceLine {
   result: PriceResult;
   /** Why it was not compared. */
   why?: string;
+  /** The same, for code: what the sheet-data check and the bell key on. */
+  code?: 'NOT_IN_BOOKS' | 'AWAITING_SUPPLIER' | 'TWO_CURRENCIES' | 'NO_REFUND_AMOUNT' | 'REFUND_NOT_IN_OURS'
+    | 'VOID_CHARGED' | 'VOID_GIVEN_BACK' | 'NO_TICKET_NUMBER' | 'NOT_MATCHED';
   converted: boolean;
   /** CURRENCY_WRONG: the currency their sheet wrote, and the result in ours. */
   writtenAs?: string;
@@ -208,12 +211,12 @@ export function priceReview(rows: ProfitSheetRow[], ledger: Ticket[], opts: Pric
     if (l.byCurrency) {
       for (const [cur, v] of Object.entries(l.byCurrency)) out.push({ ...base, key: `${base.key}|${cur}`, currency: cur, toOps: v,
         price: null, commission: null, net: null, markup: null, profit: null, result: 'NOT_COMPARED',
-        why: NOT_COMPARED_WHY[l.state] ?? l.state, fingerprint: `${v}` });
+        why: NOT_COMPARED_WHY[l.state] ?? l.state, code: 'TWO_CURRENCIES', fingerprint: `${v}` });
       continue;
     }
     if (l.state !== 'COUNTED' || l.cost === null) {
       out.push({ ...base, price: null, commission: null, net: null, markup: null, profit: null, result: 'NOT_COMPARED',
-        why: NOT_COMPARED_WHY[l.state] ?? l.state, fingerprint: `${l.quoted}` });
+        why: NOT_COMPARED_WHY[l.state] ?? l.state, code: l.state as PriceLine['code'], fingerprint: `${l.quoted}` });
       continue;
     }
     const commission = l.commission ?? 0, price = r2(l.cost + commission);
@@ -289,7 +292,8 @@ export function priceReview(rows: ProfitSheetRow[], ledger: Ticket[], opts: Pric
     }
     const why = given === null ? 'No Refund Amount on their sheet' : !ours.length ? 'Refund not in our books yet'
       : !ok ? 'Priced in currencies that cannot be compared' : '';
-    if (why) { out.push({ ...base, net: null, markup: null, profit: null, result: 'NOT_COMPARED', why, fingerprint: `${given}` }); continue; }
+    const code = given === null ? 'NO_REFUND_AMOUNT' as const : !ours.length ? 'REFUND_NOT_IN_OURS' as const : 'TWO_CURRENCIES' as const;
+    if (why) { out.push({ ...base, net: null, markup: null, profit: null, result: 'NOT_COMPARED', why, code, fingerprint: `${given}` }); continue; }
     /* The refund before its commission came back off is what the ticket
        refunded; the team's part is that less what operations got back. The
        commission the supplier took back is commission's, not the team's: a
@@ -341,10 +345,12 @@ export function priceReview(rows: ProfitSheetRow[], ledger: Ticket[], opts: Pric
     const why = docs.length && docs.every(d => gone.has(d)) ? (v > 0 ? 'Voided in ours (Voids register); their sheet still charges operations for it' : 'Voided in ours (Voids register); their sheet gives operations this back')
       : !docs.length ? 'No ticket number on their row (booking reference only): nothing to match it on'
       : 'On their sheet; not matched to a ticket of ours';
+    const code = docs.length && docs.every(d => gone.has(d)) ? (v > 0 ? 'VOID_CHARGED' as const : 'VOID_GIVEN_BACK' as const)
+      : !docs.length ? 'NO_TICKET_NUMBER' as const : 'NOT_MATCHED' as const;
     out.push({ key: `ROW|${r.record_id}`, kind: v > 0 ? 'SALE' : 'REFUND', req: r.req_num, early: day < PROFIT_FROM,
       member: (r.team_member || '').trim() || '(no name)', issued: day, docs: docs.length ? docs : [r.pnr || r.record_id],
       currency: (r.currency || '').toUpperCase(), toOps: Math.abs(v), price: null, commission: null, net: null, markup: null, profit: null,
-      result: 'NOT_COMPARED', why, converted: false, fingerprint: `${v}` });
+      result: 'NOT_COMPARED', why, code, converted: false, fingerprint: `${v}` });
   }
   return out.sort((a, b) => a.req.localeCompare(b.req) || a.issued.localeCompare(b.issued) || a.kind.localeCompare(b.kind));
 }

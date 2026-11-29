@@ -22,10 +22,13 @@ const KIND: Record<string, { label: string; accept: string; tone: string }> = {
   VOID:          { label: 'Voided on theirs',  accept: 'Seen',             tone: 'bg-red-100 text-red-800' },
   VOID_BILLED:   { label: 'Void on theirs, billed in ours', accept: 'Seen', tone: 'bg-red-100 text-red-800' },
   PRICE:         { label: 'Cost changed',      accept: 'Seen',             tone: 'bg-slate-100 text-slate-700' },
+  SHEET_DATA:    { label: 'Data not right',    accept: 'Seen',             tone: 'bg-orange-100 text-orange-800' },
 };
 // A refund on their sheet that our books lack is the bell's too: it closes on
 // its own when the refund arrives with the supplier's report.
-const ORDER = ['REQ_CHANGED', 'NOT_IN_BOOKS', 'VOID_BILLED', 'REFUND_MISSING', 'REQ_SPLIT', 'ONLINE_TICKET'];
+// Data that cannot be right on both sides (a void still charged, a refund
+// with no amount...) closes on its own once either side is put right.
+const ORDER = ['REQ_CHANGED', 'NOT_IN_BOOKS', 'VOID_BILLED', 'REFUND_MISSING', 'SHEET_DATA', 'REQ_SPLIT', 'ONLINE_TICKET'];
 /** What the bell brings to a person: the team moved a ticket of ours to
  *  another request (move ours, or not), and a ticket on their sheet that is
  *  in nobody's books (add it, or not). Names, cabins, routes and missing

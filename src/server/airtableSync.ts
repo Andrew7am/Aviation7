@@ -29,6 +29,8 @@ import { detailsFor } from '../core/integrations/airtableDetails';
 import { matchExport } from '../core/integrations/airtableCsv';
 import { applyAppSettings } from '../core/config/appSettings';
 import type { Ticket } from '../types';
+import { priceReview } from '../core/helpers/priceReview';
+import { sheetDataIssues, DATA_ISSUE_LABEL, DATA_ISSUE_FIX, type DataIssueKind } from '../core/helpers/sheetDataIssues';
 
 const STATE_ID = 'aviation_tickets';
 // Their request column is looked up from a linked table, and changing it does
@@ -365,6 +367,58 @@ export async function syncAirtable(env: {
         const back = billedVoids.map(n => n.dedupe_key);
         if (back.length) await db.from('airtable_notifications').update({ state: 'OPEN', decided_by: null, decided_at: null })
           .in('dedupe_key', back).eq('state', 'ACCEPTED').eq('decided_by', 'Airtable sync');
+      }
+    }
+    /* Their sheet and our books that cannot both be right: a void still
+       charged to operations, a refund with no Refund Amount, a currency
+       written wrong... (the user, 29 Nov 2026: in the review and in the
+       bell). Every run, from the whole sheet and the whole ledger - small
+       columns, about 1 MB, once per upload. Closes on its own once put right.
+       A refund on their sheet missing from ours is REFUND_MISSING's already. */
+    {
+      const page = async <T>(q: (from: number, to: number) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>) => {
+        const all: T[] = [];
+        for (let from = 0; ; from += 1000) {
+          const { data, error } = await q(from, from + 999);
+          if (error) throw new Error(error.message);
+          all.push(...(data ?? []));
+          if (!data || data.length < 1000) return all;
+        }
+      };
+      const sheet = (await page<any>((f, t) => db.from('airtable_tickets')
+        .select('record_id, serials, pnr, status, req_num, net_cost, refund_amount, currency, issued_at, team_member, emd:sheet_row->>"EMD Number"')
+        .eq('deleted', false).order('record_id').range(f, t))).map(r => ({ ...r, serials: r.serials ?? [], pnr: r.pnr ?? '', status: r.status ?? '',
+          req_num: r.req_num ?? '', currency: r.currency ?? '', team_member: r.team_member ?? '', emd: r.emd ?? '',
+          net_cost: r.net_cost == null ? null : Number(r.net_cost), refund_amount: r.refund_amount == null ? null : Number(r.refund_amount) }));
+      const ledger = (await page<any>((f, t) => db.from('tickets')
+        .select('id, ticket_no, source, date, amount, commission, req_num, pnr, status, currency, original_currency, original_amount, confirmed_by, report_name')
+        .neq('status', 'FUND').order('id').range(f, t))).map(t => ({ id: t.id, ticketNo: t.ticket_no, source: t.source, date: String(t.date ?? '').slice(0, 10),
+          amount: Number(t.amount ?? 0), commission: Number(t.commission ?? 0), reqNum: t.req_num ?? '', pnr: t.pnr ?? undefined, status: t.status ?? undefined,
+          currency: t.currency, originalCurrency: t.original_currency ?? undefined, originalAmount: t.original_amount == null ? undefined : Number(t.original_amount),
+          confirmedBy: t.confirmed_by ?? undefined, reportName: t.report_name ?? undefined })) as unknown as Ticket[];
+      const voidNos = (await page<any>((f, t) => db.from('void_tickets').select('ticket_no').order('ticket_no').range(f, t))).map(v => v.ticket_no);
+      const money = (n: number) => n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      const issues = sheetDataIssues(priceReview(sheet, ledger, { voided: voidNos, wholeFile: true }), sheet)
+        .filter(i => i.kind !== 'REFUND_NOT_IN_OURS');
+      const dataNotices: Notice[] = issues.map(i => ({
+        kind: 'SHEET_DATA', dedupe_key: `DATA|${i.key}`, record_id: i.recordIds[0] ?? '', ticket_no: i.docs[0] ?? '', ticket_ids: [], req_num: i.req,
+        title: `${DATA_ISSUE_LABEL[i.kind as DataIssueKind]}: ${i.docs.slice(0, 3).join(' / ')} · ${money(i.amount)} ${i.currency}${i.req ? ` · ${i.req}` : ''}`,
+        detail: `${i.detail} ${DATA_ISSUE_FIX[i.kind as DataIssueKind]}`,
+        payload: { issue: i.kind, amount: i.amount, currency: i.currency, records: i.recordIds },
+      }));
+      notices.push(...dataNotices);
+      if (!dry) {
+        const still = new Set(dataNotices.map(n => n.dedupe_key));
+        const at = new Date().toISOString();
+        const open = await page<any>((f, t) => db.from('airtable_notifications').select('id, dedupe_key').eq('kind', 'SHEET_DATA').eq('state', 'OPEN').order('id').range(f, t));
+        const close = open.filter(n => !still.has(n.dedupe_key)).map(n => n.id);
+        for (let i = 0; i < close.length; i += 200)
+          await db.from('airtable_notifications').update({ state: 'ACCEPTED', decided_by: 'Airtable sync', decided_at: at }).in('id', close.slice(i, i + 200));
+        // Wrong again after the sync had closed it: back. One a person closed stays closed.
+        const back = [...still];
+        for (let i = 0; i < back.length; i += 200)
+          await db.from('airtable_notifications').update({ state: 'OPEN', decided_by: null, decided_at: null })
+            .in('dedupe_key', back.slice(i, i + 200)).eq('state', 'ACCEPTED').eq('decided_by', 'Airtable sync');
       }
     }
     const preview = dry ? { notices, online: notices.filter(n => n.kind === 'ONLINE_TICKET').map(n => n.title), changes: [...changes].slice(0, 40) } : undefined;

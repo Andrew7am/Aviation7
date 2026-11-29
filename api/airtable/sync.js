@@ -521,6 +521,10 @@ var EMIRATES_IATA = {
 var vendors = [];
 var portals = [];
 var offices = {};
+var walletOrder = [];
+function setConfiguredWalletOrder(ids) {
+  walletOrder = Array.isArray(ids) ? ids.filter((x) => typeof x === "string") : [];
+}
 var configuredPortals = () => portals;
 function setConfiguredVendors(list) {
   vendors = list.filter((v) => (v.name || "").trim()).map((v) => ({ ...v, name: v.name.trim() }));
@@ -550,6 +554,7 @@ function applyAppSettings(rows) {
   setConfiguredVendors(s.vendors);
   setConfiguredPortals(s.portals);
   setConfiguredOffices(s.offices);
+  if (rows.some((r) => r.key === "wallet_order")) setConfiguredWalletOrder(of("wallet_order"));
   const ek = s.airlineLimits.find((l) => l.airlineCode === EMIRATES_IATA.airlineCode);
   if (ek) Object.assign(EMIRATES_IATA, ek);
   return s;
@@ -658,6 +663,13 @@ function chainOf(ticket, index) {
 }
 
 // src/core/helpers/supplierProof.ts
+var fromSheetOrHand = (t) => /^(team sheet|manual entry)/i.test((t.reportName || "").trim());
+var NO_SUPPLIER_REPORT = /^airline website$/i;
+function awaitsSupplier(t) {
+  if (!fromSheetOrHand(t)) return false;
+  if (NO_SUPPLIER_REPORT.test((t.source || "").trim())) return false;
+  return !(t.confirmedBy || "").trim();
+}
 function unconfirmed(_t) {
   return false;
 }
@@ -684,6 +696,12 @@ function explanationFor(f, byKey) {
 
 // src/core/config/profit.ts
 var PROFIT_FROM = "2026-11-09";
+
+// src/core/helpers/aviationMark.ts
+var MARK = /(^|[^A-Z0-9])AV\s*$/i;
+var isAviationMarked = (req) => MARK.test((req || "").trim());
+var withoutAvMark = (req) => (req || "").trim().replace(MARK, "").replace(/[\s\-_/|,;]+$/, "").trim();
+var isHiddenProfit = (t) => isAviationMarked(t.reqNum) && (t.amount || 0) < 0 && (t.status || "").toUpperCase() !== "FUND";
 
 // src/core/helpers/teamSheetCompare.ts
 function whoActs(f) {
@@ -837,7 +855,7 @@ var PRICE_FLOOR = 15;
 var PEG = { USD: 1, AED: 3.6725, SAR: 3.75 };
 var convertPeg = (v, from, to) => PEG[from] && PEG[to] ? Math.round(v / PEG[from] * PEG[to] * 100) / 100 : null;
 var LCC_BY_PNR_FROM = "2026-11-01";
-var quotedAbove = (r, gap) => gap > 0 && (r.issued || "") >= PROFIT_FROM;
+var priceReviewed = (r) => (r.issued || "") >= PROFIT_FROM;
 var isFitReq = (req) => reqParts(req).some((p) => /^[A-Z]{2,3}FM\d/.test(reqKey(p)));
 function reqDiffHint(ours, theirs) {
   const a = (ours || "").toUpperCase().replace(/\s+/g, "");
@@ -879,6 +897,8 @@ var money2 = (n) => Math.abs(n).toLocaleString("en-US", { minimumFractionDigits:
 var isRefund = (t) => (t.amount || 0) < 0 || /^(RFND|REFUND|ACM)$/i.test((t.status || "").trim());
 var isTicket = (t) => (t.status || "").toUpperCase() !== "FUND";
 function compareTeamSheet(sheet, ledger, declaredRaw = [], periodRaw = {}, opts = {}) {
+  const markedAv = ledger.filter(isHiddenProfit);
+  if (markedAv.length) ledger = ledger.filter((t) => !isHiddenProfit(t));
   const chains = chainIndex(opts.chains ?? []);
   const voidedSet = new Set([...opts.voided ?? []].map((v) => ticketMatchKey(v || "")).filter(Boolean));
   const declared = [...new Set(declaredRaw.map((x) => (x || "").trim()).filter((x) => reqKey(x)))];
@@ -1285,7 +1305,7 @@ function compareTeamSheet(sheet, ledger, declaredRaw = [], periodRaw = {}, opts 
       const ourGross = ourRefunds.reduce((s, t) => s + asBought(t, t.totalDoc || t.amount || 0), 0);
       const shared = rows.some((r) => (r.cellTickets ?? r.groupSize) > 1);
       const gap = Math.abs(theirs - ourNet) <= Math.abs(theirs - ourGross) ? theirs - ourNet : theirs - ourGross;
-      if (!shared && rows.some((r) => r.refund != null) && Math.abs(gap) >= REFUND_FLOOR) {
+      if (!shared && rows.some((r) => r.refund != null) && Math.abs(gap) >= REFUND_FLOOR && !rows.every(priceReviewed)) {
         const cur = ourRefunds[0].currency || "";
         const both = Math.abs(ourGross - ourNet) >= 0.01 ? `${money2(ourNet)} after commission, ${money2(ourGross)} before` : money2(ourNet);
         findings.push({
@@ -1319,7 +1339,7 @@ function compareTeamSheet(sheet, ledger, declaredRaw = [], periodRaw = {}, opts 
               for (const t of emdIndex.get(`${day}|${part}`) ?? []) folded.set(t.id, t);
           const emds = [...folded.values()].reduce((n, t) => n + asBought(t, t.amount || 0), 0);
           const gap = [payable, fare, adjusted, payable + emds].map((v) => theirs - v).sort((a, b) => Math.abs(a) - Math.abs(b))[0];
-          if (Math.abs(gap) >= PRICE_FLOOR && !quotedAbove(priced[0], gap)) {
+          if (Math.abs(gap) >= PRICE_FLOOR && !priceReviewed(priced[0])) {
             findings.push({
               ...base,
               sheet: priced[0],
@@ -1337,7 +1357,7 @@ function compareTeamSheet(sheet, ledger, declaredRaw = [], periodRaw = {}, opts 
             const fare = issuedOurs.reduce((n, t) => n + Math.abs(t.totalDoc || t.amount || 0), 0);
             const sameNumber = [payable, fare].some((v) => Math.abs(theirs - v) <= Math.max(0.5, v * 5e-3));
             const gap = [payable, fare].map((v) => inOurs2 - v).sort((a, b) => Math.abs(a) - Math.abs(b))[0];
-            if (sameNumber || Math.abs(gap) >= Math.max(PRICE_FLOOR, payable * 0.03) && !quotedAbove(priced[0], gap)) {
+            if (sameNumber || Math.abs(gap) >= Math.max(PRICE_FLOOR, payable * 0.03) && !priceReviewed(priced[0])) {
               findings.push({
                 ...base,
                 sheet: priced[0],
@@ -1595,7 +1615,7 @@ function compareTeamSheet(sheet, ledger, declaredRaw = [], periodRaw = {}, opts 
       const raw = Math.abs(r.cost ?? 0);
       const sameNumber = across && [payable, fare].some((v) => Math.abs(raw - v) <= Math.max(0.5, v * 5e-3));
       if (!sameNumber && Math.abs(gap) < Math.max(PRICE_FLOOR, each * 0.05)) continue;
-      if (!sameNumber && quotedAbove(r, gap)) continue;
+      if (!sameNumber && priceReviewed(r)) continue;
       if (findings.some((f) => f.verdict === "PRICE_DIFFERS" && docs.includes(f.serial))) continue;
       const missingDocs = docs.filter((d) => !ourBySerial.has(d));
       if (bigGroup && missingDocs.length) continue;
@@ -1923,6 +1943,7 @@ function compareTeamSheet(sheet, ledger, declaredRaw = [], periodRaw = {}, opts 
     ourRows,
     ourDocs,
     unconfirmedOurs,
+    aviationMarked: markedAv.filter((t) => reqParts(withoutAvMark(t.reqNum)).some((p) => requests.has(p) || declaredKeys.has(p)) || [...requests].some((r) => reqKey(r) === reqKey(withoutAvMark(t.reqNum)))),
     docTypes,
     matched,
     // A void and a row still on hold are states of the world, not
@@ -2628,6 +2649,632 @@ function matchExport(raw, held2, now = (/* @__PURE__ */ new Date()).toISOString(
   return { rows, whole, gone: whole ? live.filter((r) => !used.has(r.record_id)) : [] };
 }
 
+// src/core/helpers/reqTokens.ts
+function reqTokensOf(req) {
+  return [...(req || "").toUpperCase().matchAll(/[A-Z]{2,6}\d{2,6}(?!\d)/g)].map((m) => m[0]);
+}
+
+// src/core/helpers/aviationProfit.ts
+var ourPart = (t, fallback = "") => ({
+  id: t.id,
+  ticketNo: t.ticketNo || t.pnr || "",
+  req: t.reqNum || "",
+  currency: (t.currency || fallback).toUpperCase(),
+  amount: Number(t.amount) || 0,
+  commission: Number(t.commission) || 0,
+  ...t.originalCurrency && t.originalAmount ? { origCurrency: t.originalCurrency.toUpperCase(), origAmount: Number(t.originalAmount) } : {}
+});
+var TO_SAR = { SAR: 1, AED: 3.75 / 3.6725, USD: 3.75 };
+var toCurrency = (v, from, to) => {
+  const f = TO_SAR[(from || "").toUpperCase()], t = TO_SAR[(to || "").toUpperCase()];
+  return f && t ? v * f / t : null;
+};
+var r2 = (n) => Math.round(n * 100) / 100;
+var riyadhDay = (iso) => {
+  const t = Date.parse(iso || "");
+  return Number.isNaN(t) ? "" : new Date(t + 3 * 36e5).toISOString().slice(0, 10);
+};
+var nearDay2 = (a, b) => {
+  const x = Date.parse(a), y = Date.parse(String(b || "").slice(0, 10));
+  return !Number.isNaN(x) && !Number.isNaN(y) && Math.abs(x - y) / 864e5 <= BOOKING_DAYS_APART;
+};
+function aviationProfit(rows, ledger, from = PROFIT_FROM, to = "", voided = [], opts = {}) {
+  const only = new Set((opts.only ?? []).flatMap(reqTokensOf));
+  const mineRow = (r) => !only.size || reqTokensOf(r.req_num).some((x) => only.has(x));
+  const gone = new Set([...voided].map(ticketMatchKey).filter(Boolean));
+  const docsOf = (r) => [...new Set([...r.serials, ...teamSerials(r.emd || "").map((x) => x.serial)].map(ticketMatchKey).filter((k) => k && !isBookingRef(k)))];
+  const isSale = (r) => /^(issued|reissue)$/i.test((r.status || "").trim());
+  const onSaleRows = new Set(rows.filter((r) => isSale(r) && (r.net_cost ?? 0) > 0).flatMap(docsOf));
+  const refundedSale = (r) => !!opts.refunded && /cancel|refund/i.test(r.status || "") && docsOf(r).length > 0 && !docsOf(r).some((d) => onSaleRows.has(d));
+  const priced = rows.filter((r) => (isSale(r) || refundedSale(r)) && (r.net_cost ?? 0) > 0).filter((r) => {
+    const d = riyadhDay(r.issued_at);
+    return d >= from && (!to || d <= to);
+  });
+  const parent = priced.map((_, i) => i);
+  const find = (i) => parent[i] === i ? i : parent[i] = find(parent[i]);
+  const owner = /* @__PURE__ */ new Map();
+  const bookingKey = (r) => {
+    const v = pnrVendorOfRow(r);
+    return v && !docsOf(r).length ? `${v}:${(r.pnr || "").toUpperCase().trim()}:${riyadhDay(r.issued_at)}` : "";
+  };
+  priced.forEach((r, i) => {
+    const keys = [...docsOf(r), bookingKey(r)].filter(Boolean);
+    for (const d of keys) {
+      const o = owner.get(d);
+      if (o === void 0) owner.set(d, i);
+      else parent[find(i)] = find(o);
+    }
+  });
+  const groups = /* @__PURE__ */ new Map();
+  priced.forEach((r, i) => {
+    const g = find(i);
+    groups.set(g, [...groups.get(g) ?? [], r]);
+  });
+  const bySerial = /* @__PURE__ */ new Map();
+  for (const t of ledger) {
+    if ((t.status || "").toUpperCase() === "FUND" || (t.amount || 0) < 0) continue;
+    const k = ticketMatchKey(t.ticketNo || "");
+    if (k) bySerial.set(k, [...bySerial.get(k) ?? [], t]);
+  }
+  const out = [];
+  for (const g of groups.values()) {
+    const first2 = g[0];
+    const currencies = [...new Set(g.map((r) => (r.currency || "").toUpperCase()))];
+    const currency = currencies[0] || "";
+    const docs = [...new Set(g.flatMap(docsOf))].filter((d) => !gone.has(d));
+    if (!docs.length && g.some((r) => docsOf(r).length)) continue;
+    let ours = docs.flatMap((d) => bySerial.get(d) ?? []);
+    if (!docs.length) {
+      const v = pnrVendorOfRow(first2);
+      const pnrs = (first2.pnr || "").toUpperCase().split(/[|,/\s]+/).filter(Boolean);
+      if (v) ours = [...bySerial.values()].flat().filter((t) => pnrVendorOfTicket(t.source) === v && pnrs.some((p) => (t.pnr || t.ticketNo || "").toUpperCase() === p) && nearDay2(riyadhDay(first2.issued_at), t.date || ""));
+    }
+    ours = [...new Map(ours.map((t) => [t.id, t])).values()];
+    let quoted = r2(g.reduce((n, r) => n + (r.net_cost ?? 0), 0));
+    const base = {
+      key: g.map((r) => r.record_id).join("+"),
+      req: [...new Set(g.map((r) => r.req_num).filter(Boolean))].join(", "),
+      member: (first2.team_member || "").trim() || "(no name)",
+      issued: riyadhDay(first2.issued_at),
+      cell: g.map((r) => (r.ticket_cell || "").replace(/\s+/g, " ").trim()).join(" + ").slice(0, 80),
+      pnr: first2.pnr || "",
+      docs: docs.length ? docs : ours.map((t) => t.ticketNo),
+      quoted,
+      currency
+    };
+    const parts = ours.map((t) => ourPart(t, currency));
+    if (currencies.length > 1) {
+      const byCurrency = {};
+      for (const r of g) {
+        const k = (r.currency || "").toUpperCase();
+        byCurrency[k] = r2((byCurrency[k] ?? 0) + (r.net_cost ?? 0));
+      }
+      out.push({ ...base, cost: null, profit: null, state: "TWO_CURRENCIES", converted: false, mixedSheet: true, byCurrency });
+      continue;
+    }
+    if (!ours.length) {
+      out.push({ ...base, cost: null, profit: null, state: "NOT_IN_BOOKS", converted: false });
+      continue;
+    }
+    if (ours.some(awaitsSupplier)) {
+      out.push({ ...base, cost: null, profit: null, state: "AWAITING_SUPPLIER", converted: false, ours: parts });
+      continue;
+    }
+    let converted = false, cost = 0, comm = 0, ok = true;
+    const inQuoted = (t, v) => {
+      const cur = (t.currency || currency).toUpperCase();
+      return cur === currency ? v : toCurrency(v, cur, currency);
+    };
+    for (const t of ours) {
+      const v = inQuoted(t, t.amount || 0);
+      if (v === null) {
+        ok = false;
+        break;
+      }
+      cost += v;
+      comm += inQuoted(t, t.commission || 0) ?? 0;
+      if ((t.currency || currency).toUpperCase() !== currency) converted = true;
+    }
+    if (!ok) {
+      out.push({ ...base, cost: null, profit: null, state: "TWO_CURRENCIES", converted: false, ours: parts });
+      continue;
+    }
+    let perTicket = false;
+    if (g.length === 1 && docs.length > 1) {
+      const each = r2(quoted * docs.length);
+      if (Math.abs(each - cost) < Math.abs(quoted - cost)) {
+        quoted = each;
+        perTicket = true;
+      }
+    }
+    const rowQ = /* @__PURE__ */ new Map();
+    if (g.length > 1) {
+      let q = 0;
+      for (const r of g) {
+        const own = [...new Set(r.serials.map(ticketMatchKey).filter((k) => k && !isBookingRef(k) && !gone.has(k)))];
+        const v = r.net_cost ?? 0;
+        if (own.length > 1) {
+          const mine = ours.filter((t) => own.includes(ticketMatchKey(t.ticketNo || "")));
+          const c = mine.reduce((n, t) => n + (inQuoted(t, t.amount || 0) ?? 0), 0);
+          if (mine.length && Math.abs(v * own.length - c) < Math.abs(v - c)) {
+            q += v * own.length;
+            rowQ.set(r, v * own.length);
+            perTicket = true;
+            continue;
+          }
+        }
+        q += v;
+        rowQ.set(r, v);
+      }
+      quoted = r2(q);
+    }
+    if (only.size && g.some((r) => !mineRow(r)) && g.some(mineRow)) {
+      const part = r2(g.filter(mineRow).reduce((n, r) => n + (rowQ.get(r) ?? r.net_cost ?? 0), 0));
+      const here = ours.filter((t) => reqTokensOf(withoutAvMark(t.reqNum || "")).some((x) => only.has(x)));
+      let c2 = 0, m2 = 0;
+      if (here.length) for (const t of here) {
+        c2 += inQuoted(t, t.amount || 0) ?? 0;
+        m2 += inQuoted(t, t.commission || 0) ?? 0;
+      }
+      else {
+        const share = quoted ? part / quoted : 0;
+        c2 = cost * share;
+        m2 = comm * share;
+      }
+      const split = [...new Set(g.filter((r) => !mineRow(r)).map((r) => r.req_num).filter(Boolean))];
+      out.push({
+        ...base,
+        req: [...new Set(g.filter(mineRow).map((r) => r.req_num))].join(", "),
+        key: g.filter(mineRow).map((r) => r.record_id).join("+"),
+        quoted: part,
+        cost: r2(c2),
+        commission: r2(m2),
+        profit: r2(part - c2),
+        state: "COUNTED",
+        converted,
+        perTicket,
+        ours: (here.length ? here : ours).map((t) => ourPart(t, currency)),
+        split
+      });
+      continue;
+    }
+    out.push({ ...base, quoted, cost: r2(cost), commission: r2(comm), profit: r2(quoted - cost), state: "COUNTED", converted, perTicket, ours: parts });
+  }
+  return out.sort((a, b) => b.issued.localeCompare(a.issued) || a.req.localeCompare(b.req));
+}
+
+// src/core/helpers/priceReview.ts
+var PRICE_TOLERANCE = 1;
+var sameFigure = (theirs, ...ours) => ours.some((v) => Math.abs(theirs - v) <= Math.max(0.5, Math.abs(v) * 5e-3));
+var oneCurrency = (ps) => {
+  const c = [...new Set(ps.map((p) => p.currency))];
+  return c.length === 1 ? c[0] : "";
+};
+var HOME = /* @__PURE__ */ new Set(["SAR", "AED"]);
+function rateInto(ps, from, into) {
+  const booked = ps.length > 0 && ps.every((p) => p.origCurrency === from && (p.origAmount ?? 0) !== 0);
+  if (booked) {
+    const orig = ps.reduce((n, p) => n + Math.abs(p.origAmount), 0), amt = ps.reduce((n, p) => n + Math.abs(p.amount), 0);
+    if (orig > 0) return { rate: amt / orig, ownRate: true };
+  }
+  const peg = toCurrency(1, from, into);
+  return peg === null ? null : { rate: peg, ownRate: false };
+}
+var r22 = (n) => Math.round(n * 100) / 100;
+function classify(toOps, net, commission) {
+  const profit = toOps - net, markup = toOps - (net + commission);
+  if (profit < -PRICE_TOLERANCE) return "BELOW_NET";
+  if (profit <= PRICE_TOLERANCE) return "EXACTLY_NET";
+  if (markup > PRICE_TOLERANCE) return "MARKUP";
+  if (markup >= -PRICE_TOLERANCE) return "COMMISSION_ONLY";
+  return "PART_COMMISSION";
+}
+var NOT_COMPARED_WHY = {
+  NOT_IN_BOOKS: "Not in our books yet",
+  AWAITING_SUPPLIER: "Waiting for the supplier's report: our figure is still theirs",
+  TWO_CURRENCIES: "Priced in currencies that cannot be compared"
+};
+function priceReview(rows, ledger, opts = {}) {
+  const from = opts.wholeFile ? opts.from || "" : !opts.from || opts.from < PROFIT_FROM ? PROFIT_FROM : opts.from, to = opts.to || "";
+  const voided = [...opts.voided ?? []];
+  const gone = new Set(voided.map(ticketMatchKey).filter(Boolean));
+  const byDoc = /* @__PURE__ */ new Map();
+  for (const t of ledger) {
+    if ((t.status || "").toUpperCase() === "FUND") continue;
+    const k = ticketMatchKey(t.ticketNo || "");
+    if (k) byDoc.set(k, [...byDoc.get(k) ?? [], t]);
+  }
+  const want = new Set((opts.requests ?? []).flatMap(reqTokensOf));
+  const inScope = (theirReq, docs) => !want.size || reqTokensOf(theirReq).some((r) => want.has(r)) || !opts.wholeFile && docs.some((d) => (byDoc.get(ticketMatchKey(d)) ?? []).some((t) => reqTokensOf(t.reqNum || "").some((r) => want.has(r))));
+  const out = [];
+  for (const l of aviationProfit(rows, ledger, from, to, voided, { refunded: true, ...opts.wholeFile && opts.requests?.length ? { only: opts.requests } : {} })) {
+    if (!inScope(l.req, l.docs)) continue;
+    const base = {
+      key: `PRICE|${l.key}`,
+      kind: "SALE",
+      req: l.req,
+      member: l.member,
+      issued: l.issued,
+      docs: l.docs,
+      currency: l.currency,
+      toOps: l.quoted,
+      converted: l.converted,
+      ours: l.ours,
+      ...l.perTicket ? { perTicket: true } : {},
+      ...l.split ? { split: l.split } : {}
+    };
+    const oc = l.ours?.length && (l.state === "COUNTED" || l.state === "TWO_CURRENCIES" && !l.mixedSheet) ? oneCurrency(l.ours) : "";
+    if (oc && oc !== l.currency) {
+      const cost = r22(l.ours.reduce((n, p) => n + p.amount, 0)), comm = r22(l.ours.reduce((n, p) => n + p.commission, 0));
+      if (sameFigure(l.quoted, cost, cost + comm)) {
+        const price2 = r22(cost + comm);
+        out.push({
+          ...base,
+          currency: oc,
+          converted: false,
+          writtenAs: l.currency,
+          early: l.issued < PROFIT_FROM,
+          price: price2,
+          commission: comm,
+          net: cost,
+          markup: r22(l.quoted - price2),
+          profit: r22(l.quoted - cost),
+          result: "CURRENCY_WRONG",
+          asOurs: classify(l.quoted, cost, comm),
+          fingerprint: `${l.quoted}|${cost}|${comm}|${l.currency}`
+        });
+        continue;
+      }
+    }
+    if (oc && HOME.has(oc) && !HOME.has(l.currency)) {
+      const fx = rateInto(l.ours, l.currency, oc);
+      if (fx) {
+        const cost = r22(l.ours.reduce((n, p) => n + p.amount, 0)), comm = r22(l.ours.reduce((n, p) => n + p.commission, 0));
+        const toOps = r22(l.quoted * fx.rate), price2 = r22(cost + comm);
+        out.push({
+          ...base,
+          currency: oc,
+          toOps,
+          converted: false,
+          early: l.issued < PROFIT_FROM,
+          theirs: { currency: l.currency, amount: l.quoted, rate: fx.rate, ownRate: fx.ownRate },
+          price: price2,
+          commission: comm,
+          net: cost,
+          markup: r22(toOps - price2),
+          profit: r22(toOps - cost),
+          result: classify(toOps, cost, comm),
+          fingerprint: `${l.quoted}|${l.currency}|${cost}|${comm}`
+        });
+        continue;
+      }
+    }
+    if (l.byCurrency) {
+      for (const [cur, v] of Object.entries(l.byCurrency)) out.push({
+        ...base,
+        key: `${base.key}|${cur}`,
+        currency: cur,
+        toOps: v,
+        price: null,
+        commission: null,
+        net: null,
+        markup: null,
+        profit: null,
+        result: "NOT_COMPARED",
+        why: NOT_COMPARED_WHY[l.state] ?? l.state,
+        code: "TWO_CURRENCIES",
+        fingerprint: `${v}`
+      });
+      continue;
+    }
+    if (l.state !== "COUNTED" || l.cost === null) {
+      out.push({
+        ...base,
+        price: null,
+        commission: null,
+        net: null,
+        markup: null,
+        profit: null,
+        result: "NOT_COMPARED",
+        why: NOT_COMPARED_WHY[l.state] ?? l.state,
+        code: l.state,
+        fingerprint: `${l.quoted}`
+      });
+      continue;
+    }
+    const commission = l.commission ?? 0, price = r22(l.cost + commission);
+    out.push({
+      ...base,
+      early: l.issued < PROFIT_FROM,
+      price,
+      commission,
+      net: l.cost,
+      markup: r22(l.quoted - price),
+      profit: r22(l.quoted - l.cost),
+      result: classify(l.quoted, l.cost, commission),
+      fingerprint: `${l.quoted}|${l.cost}|${commission}`
+    });
+  }
+  const refunds = /* @__PURE__ */ new Map();
+  for (const r of rows) {
+    if (!/cancel|refund/i.test(r.status || "") && !r.refund_amount) continue;
+    const d = riyadhDay(r.issued_at);
+    if (d < from || to && d > to) continue;
+    const docs = [...new Set(r.serials.map(ticketMatchKey).filter((k2) => k2 && !isBookingRef(k2) && !gone.has(k2)))].sort();
+    if (!docs.length) continue;
+    const k = docs.join("/");
+    refunds.set(k, [...refunds.get(k) ?? [], r]);
+  }
+  for (const [k, all] of refunds) {
+    const g = opts.wholeFile && want.size ? all.filter((r) => reqTokensOf(r.req_num).some((x) => want.has(x))) : all;
+    if (!g.length) continue;
+    const first2 = g[0], docs = k.split("/");
+    if (!inScope(first2.req_num, docs)) continue;
+    const currency = (first2.currency || "").toUpperCase();
+    const given = g.some((r) => r.refund_amount != null) ? r22(g.reduce((n, r) => n + (r.refund_amount ?? 0), 0)) : null;
+    const ours = docs.flatMap((d) => byDoc.get(d) ?? []).filter((t) => (t.amount || 0) < 0 && !isHiddenProfit(t));
+    const parts = ours.map((t) => ourPart(t, currency));
+    let back = 0, recalled = 0, converted = false, ok = true;
+    for (const t of ours) {
+      const cur = (t.currency || currency).toUpperCase();
+      const v = cur === currency ? Math.abs(t.amount) : toCurrency(Math.abs(t.amount), cur, currency);
+      if (v === null) {
+        ok = false;
+        break;
+      }
+      recalled += Math.abs((cur === currency ? t.commission : toCurrency(t.commission || 0, cur, currency)) || 0);
+      back += v;
+      if (cur !== currency) converted = true;
+    }
+    const base = {
+      key: `REFUND|${g.map((r) => r.record_id).join("+")}`,
+      kind: "REFUND",
+      req: first2.req_num,
+      early: riyadhDay(first2.issued_at) < PROFIT_FROM,
+      member: (first2.team_member || "").trim() || "(no name)",
+      issued: riyadhDay(first2.issued_at),
+      docs,
+      currency,
+      toOps: given ?? 0,
+      price: null,
+      commission: null,
+      converted,
+      ours: parts
+    };
+    const oc = given !== null && parts.length ? oneCurrency(parts) : "";
+    if (oc && oc !== currency) {
+      const b = r22(parts.reduce((n, p) => n + Math.abs(p.amount), 0)), rc = r22(parts.reduce((n, p) => n + Math.abs(p.commission), 0));
+      if (sameFigure(given, b, b + rc)) {
+        const g2 = r22(b + rc), t2 = r22(g2 - given);
+        out.push({
+          ...base,
+          currency: oc,
+          converted: false,
+          writtenAs: currency,
+          price: g2,
+          commission: r22(-rc) || 0,
+          net: b,
+          markup: t2,
+          profit: r22(b - given),
+          result: "CURRENCY_WRONG",
+          asOurs: t2 < -PRICE_TOLERANCE ? "REFUND_ABOVE" : t2 > PRICE_TOLERANCE ? "REFUND_KEPT" : "REFUND_SAME",
+          fingerprint: `${given}|${b}|${rc}|${currency}`
+        });
+        continue;
+      }
+    }
+    if (oc && HOME.has(oc) && !HOME.has(currency)) {
+      const fx = rateInto(parts, currency, oc);
+      if (fx) {
+        const b = r22(parts.reduce((n, p) => n + Math.abs(p.amount), 0)), rc = r22(parts.reduce((n, p) => n + Math.abs(p.commission), 0));
+        const g2 = r22(b + rc), mine = r22(given * fx.rate), t2 = r22(g2 - mine);
+        out.push({
+          ...base,
+          currency: oc,
+          toOps: mine,
+          converted: false,
+          theirs: { currency, amount: given, rate: fx.rate, ownRate: fx.ownRate },
+          price: g2,
+          commission: r22(-rc) || 0,
+          net: b,
+          markup: t2,
+          profit: r22(b - mine),
+          result: t2 < -PRICE_TOLERANCE ? "REFUND_ABOVE" : t2 > PRICE_TOLERANCE ? "REFUND_KEPT" : "REFUND_SAME",
+          fingerprint: `${given}|${currency}|${b}|${rc}`
+        });
+        continue;
+      }
+    }
+    const why = given === null ? "No Refund Amount on their sheet" : !ours.length ? "Refund not in our books yet" : !ok ? "Priced in currencies that cannot be compared" : "";
+    const code = given === null ? "NO_REFUND_AMOUNT" : !ours.length ? "REFUND_NOT_IN_OURS" : "TWO_CURRENCIES";
+    if (why) {
+      out.push({ ...base, net: null, markup: null, profit: null, result: "NOT_COMPARED", why, code, fingerprint: `${given}` });
+      continue;
+    }
+    const gross = r22(back + recalled), team = r22(gross - given);
+    out.push({
+      ...base,
+      price: gross,
+      commission: r22(-recalled) || 0,
+      net: r22(back),
+      markup: team,
+      profit: r22(back - given),
+      result: team < -PRICE_TOLERANCE ? "REFUND_ABOVE" : team > PRICE_TOLERANCE ? "REFUND_KEPT" : "REFUND_SAME",
+      fingerprint: `${given}|${r22(back)}|${r22(recalled)}`
+    });
+  }
+  for (const t of ledger) {
+    if (!isHiddenProfit(t) || ticketMatchKey(t.ticketNo || "") && gone.has(ticketMatchKey(t.ticketNo || ""))) continue;
+    const day = (t.date || "").slice(0, 10);
+    if (opts.from && day < opts.from || opts.to && day > opts.to) continue;
+    const req = withoutAvMark(t.reqNum);
+    if (want.size && !reqTokensOf(req).some((r) => want.has(r))) continue;
+    const back = r22(Math.abs(t.amount || 0)), recalled = r22(Math.abs(Number(t.commission) || 0));
+    out.push({
+      key: `AV|${t.id}`,
+      kind: "REFUND",
+      req,
+      member: "Marked AV",
+      issued: day,
+      docs: [t.ticketNo || t.pnr || ""],
+      currency: (t.currency || "").toUpperCase(),
+      toOps: 0,
+      price: r22(back + recalled),
+      commission: r22(-recalled) || 0,
+      net: back,
+      markup: r22(back + recalled),
+      profit: back,
+      result: "AV_PROFIT",
+      converted: false,
+      ours: [ourPart(t)],
+      fingerprint: `${back}|${recalled}`
+    });
+  }
+  const taken = new Set(out.flatMap((l) => l.key.replace(/^(PRICE|REFUND|AV)\|/, "").replace(/\|[A-Z]{3}$/, "").split("+")));
+  const keysOf = (r) => {
+    const d = [...r.serials, ...String(r.emd || "").split(/[^0-9A-Z]+/i)].map((x) => ticketMatchKey(x || "")).filter((k) => k && !isBookingRef(k));
+    return d.length ? d : (r.pnr || "").toUpperCase().split(/[|,/\s]+/).filter(Boolean).map((p) => `PNR:${p}`);
+  };
+  const charged = new Set(rows.filter((r) => /^(issued|reissue)$/i.test((r.status || "").trim()) && (r.net_cost ?? 0) > 0).flatMap(keysOf));
+  for (const r of rows) {
+    if (taken.has(r.record_id) || /hold/i.test(r.status || "") || /void/i.test(r.status || "") && !r.refund_amount) continue;
+    const restated = /cancel|refund|void/i.test(r.status || "") && (keysOf(r).some((k) => charged.has(k)) || /void/i.test(r.status || ""));
+    const v = r22((restated ? 0 : r.net_cost ?? 0) - (r.refund_amount ?? 0));
+    if (Math.abs(v) < 5e-3) continue;
+    const day = riyadhDay(r.issued_at);
+    if (day < from || to && day > to || want.size && !reqTokensOf(r.req_num).some((x) => want.has(x))) continue;
+    const all = [...new Set([...r.serials, ...String(r.emd || "").split(/[^0-9A-Z]+/i)].map((x) => ticketMatchKey(x || "")).filter(Boolean))];
+    const docs = all.filter((k) => !isBookingRef(k));
+    const why = docs.length && docs.every((d) => gone.has(d)) ? v > 0 ? "Voided in ours (Voids register); their sheet still charges operations for it" : "Voided in ours (Voids register); their sheet gives operations this back" : !docs.length ? "No ticket number on their row (booking reference only): nothing to match it on" : "On their sheet; not matched to a ticket of ours";
+    const code = docs.length && docs.every((d) => gone.has(d)) ? v > 0 ? "VOID_CHARGED" : "VOID_GIVEN_BACK" : !docs.length ? "NO_TICKET_NUMBER" : "NOT_MATCHED";
+    out.push({
+      key: `ROW|${r.record_id}`,
+      kind: v > 0 ? "SALE" : "REFUND",
+      req: r.req_num,
+      early: day < PROFIT_FROM,
+      member: (r.team_member || "").trim() || "(no name)",
+      issued: day,
+      docs: docs.length ? docs : [r.pnr || r.record_id],
+      currency: (r.currency || "").toUpperCase(),
+      toOps: Math.abs(v),
+      price: null,
+      commission: null,
+      net: null,
+      markup: null,
+      profit: null,
+      result: "NOT_COMPARED",
+      why,
+      code,
+      converted: false,
+      fingerprint: `${v}`
+    });
+  }
+  return out.sort((a, b) => a.req.localeCompare(b.req) || a.issued.localeCompare(b.issued) || a.kind.localeCompare(b.kind));
+}
+
+// src/core/helpers/sheetDataIssues.ts
+var DATA_ISSUE_LABEL = {
+  VOID_CHARGED: "Void, still charged to operations",
+  REFUND_NOT_IN_OURS: "Refund on their sheet, not in our books",
+  NO_REFUND_AMOUNT: "Refunded in ours, no Refund Amount on theirs",
+  REFUND_ON_LIVE_ROW: "Refund Amount on a row still Issued",
+  CURRENCY_WRONG: "Currency written wrong",
+  TWO_CURRENCIES: "One booking in two currencies",
+  NO_TICKET_NUMBER: "No ticket number on their row"
+};
+var DATA_ISSUE_FIX = {
+  VOID_CHARGED: "The team marks it void and takes the charge off - or the void is not one and our Voids entry is wrong.",
+  REFUND_NOT_IN_OURS: "Find the refund in the supplier's report - or the team wrote a Refund Amount nobody refunded.",
+  NO_REFUND_AMOUNT: "The team writes what operations got back.",
+  REFUND_ON_LIVE_ROW: "The team marks the row Cancelled/Refunded.",
+  CURRENCY_WRONG: "The team corrects the currency on its row.",
+  TWO_CURRENCIES: "The team writes the booking in one currency.",
+  NO_TICKET_NUMBER: "The team writes the ticket number in."
+};
+var r23 = (n) => Math.round(n * 100) / 100;
+var fmt = (n) => n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+var idsOf = (l) => l.key.replace(/^(PRICE|REFUND|AV|ROW)\|/, "").replace(/\|[A-Z]{3}$/, "").split("+");
+function sheetDataIssues(lines, rows = []) {
+  const out = [];
+  const push = (kind, l, amount, detail, key = idsOf(l).join("+")) => out.push({ kind, key: `${kind}|${key}`, req: l.req, docs: l.docs, currency: l.currency, amount: r23(amount), recordIds: idsOf(l), detail });
+  const voids = /* @__PURE__ */ new Map();
+  for (const l of lines) {
+    if (l.code !== "VOID_CHARGED" && l.code !== "VOID_GIVEN_BACK") continue;
+    const k = `${l.req}|${[...l.docs].sort().join("/")}|${l.currency}`;
+    const v = voids.get(k) ?? { charged: 0, back: 0, line: l };
+    if (l.code === "VOID_CHARGED") {
+      v.charged += l.toOps;
+      v.line = l;
+    } else v.back += l.toOps;
+    voids.set(k, v);
+  }
+  for (const [k, v] of voids) {
+    const left = r23(v.charged - v.back);
+    if (left > 1) push(
+      "VOID_CHARGED",
+      v.line,
+      left,
+      `Voided in our Voids register; their sheet charges operations ${fmt(left)} ${v.line.currency} for it.`,
+      k
+    );
+  }
+  for (const l of lines) {
+    if (l.code === "REFUND_NOT_IN_OURS") push(
+      "REFUND_NOT_IN_OURS",
+      l,
+      l.toOps,
+      `Their Refund Amount ${fmt(l.toOps)} ${l.currency}; no refund of it in our books.`
+    );
+    if (l.code === "NO_REFUND_AMOUNT" && (l.ours ?? []).length) {
+      const back = r23((l.ours ?? []).reduce((n, p) => n + Math.abs(p.amount), 0));
+      push("NO_REFUND_AMOUNT", l, back, `Refunded ${fmt(back)} in our books; their row has no Refund Amount, so what operations got back is not known.`);
+    }
+    if (l.result === "CURRENCY_WRONG") push(
+      "CURRENCY_WRONG",
+      l,
+      l.toOps,
+      `Their ${fmt(l.toOps)} is written in ${l.writtenAs}; it is our own figure in ${l.currency}.`
+    );
+    if (l.code === "NO_TICKET_NUMBER") push(
+      "NO_TICKET_NUMBER",
+      l,
+      l.toOps,
+      `${fmt(l.toOps)} ${l.currency} on a row with only a booking reference: nothing to match it on.`
+    );
+  }
+  const two = /* @__PURE__ */ new Map();
+  for (const l of lines) if (l.code === "TWO_CURRENCIES" && l.kind === "SALE") {
+    const k = idsOf(l).join("+");
+    two.set(k, [...two.get(k) ?? [], l]);
+  }
+  for (const [k, ls] of two) push(
+    "TWO_CURRENCIES",
+    ls[0],
+    ls[0].toOps,
+    `Their rows for it are in ${ls.map((l) => `${fmt(l.toOps)} ${l.currency}`).join(" and ")}.`,
+    k
+  );
+  const byId = new Map(rows.map((r) => [r.record_id, r]));
+  for (const l of lines) {
+    if (l.kind !== "REFUND") continue;
+    for (const id of idsOf(l)) {
+      const r = byId.get(id);
+      if (!r || !(r.refund_amount ?? 0) || !/^(issued|reissue)$/i.test((r.status || "").trim())) continue;
+      out.push({
+        kind: "REFUND_ON_LIVE_ROW",
+        key: `REFUND_ON_LIVE_ROW|${id}`,
+        req: r.req_num,
+        docs: l.docs,
+        currency: (r.currency || "").toUpperCase(),
+        amount: r23(r.refund_amount ?? 0),
+        recordIds: [id],
+        detail: `Refund Amount ${fmt(r.refund_amount ?? 0)} on a row still marked ${r.status}.`
+      });
+    }
+  }
+  return out.sort((a, b) => a.req.localeCompare(b.req) || a.kind.localeCompare(b.kind));
+}
+
 // src/server/airtableSync.ts
 var STATE_ID = "aviation_tickets";
 var FULL_EVERY_MS = 6 * 60 * 60 * 1e3;
@@ -2937,6 +3584,71 @@ async function syncAirtable(env) {
         if (back.length) await db.from("airtable_notifications").update({ state: "OPEN", decided_by: null, decided_at: null }).in("dedupe_key", back).eq("state", "ACCEPTED").eq("decided_by", "Airtable sync");
       }
     }
+    {
+      const page = async (q) => {
+        const all = [];
+        for (let from = 0; ; from += 1e3) {
+          const { data, error } = await q(from, from + 999);
+          if (error) throw new Error(error.message);
+          all.push(...data ?? []);
+          if (!data || data.length < 1e3) return all;
+        }
+      };
+      const sheet = (await page((f, t) => db.from("airtable_tickets").select('record_id, serials, pnr, status, req_num, net_cost, refund_amount, currency, issued_at, team_member, emd:sheet_row->>"EMD Number"').eq("deleted", false).order("record_id").range(f, t))).map((r) => ({
+        ...r,
+        serials: r.serials ?? [],
+        pnr: r.pnr ?? "",
+        status: r.status ?? "",
+        req_num: r.req_num ?? "",
+        currency: r.currency ?? "",
+        team_member: r.team_member ?? "",
+        emd: r.emd ?? "",
+        net_cost: r.net_cost == null ? null : Number(r.net_cost),
+        refund_amount: r.refund_amount == null ? null : Number(r.refund_amount)
+      }));
+      const ledger = (await page((f, t) => db.from("tickets").select("id, ticket_no, source, date, amount, commission, req_num, pnr, status, currency, original_currency, original_amount, confirmed_by, report_name").neq("status", "FUND").order("id").range(f, t))).map((t) => ({
+        id: t.id,
+        ticketNo: t.ticket_no,
+        source: t.source,
+        date: String(t.date ?? "").slice(0, 10),
+        amount: Number(t.amount ?? 0),
+        commission: Number(t.commission ?? 0),
+        reqNum: t.req_num ?? "",
+        pnr: t.pnr ?? void 0,
+        status: t.status ?? void 0,
+        currency: t.currency,
+        originalCurrency: t.original_currency ?? void 0,
+        originalAmount: t.original_amount == null ? void 0 : Number(t.original_amount),
+        confirmedBy: t.confirmed_by ?? void 0,
+        reportName: t.report_name ?? void 0
+      }));
+      const voidNos = (await page((f, t) => db.from("void_tickets").select("ticket_no").order("ticket_no").range(f, t))).map((v) => v.ticket_no);
+      const money4 = (n) => n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+      const issues = sheetDataIssues(priceReview(sheet, ledger, { voided: voidNos, wholeFile: true }), sheet).filter((i) => i.kind !== "REFUND_NOT_IN_OURS");
+      const dataNotices = issues.map((i) => ({
+        kind: "SHEET_DATA",
+        dedupe_key: `DATA|${i.key}`,
+        record_id: i.recordIds[0] ?? "",
+        ticket_no: i.docs[0] ?? "",
+        ticket_ids: [],
+        req_num: i.req,
+        title: `${DATA_ISSUE_LABEL[i.kind]}: ${i.docs.slice(0, 3).join(" / ")} \xB7 ${money4(i.amount)} ${i.currency}${i.req ? ` \xB7 ${i.req}` : ""}`,
+        detail: `${i.detail} ${DATA_ISSUE_FIX[i.kind]}`,
+        payload: { issue: i.kind, amount: i.amount, currency: i.currency, records: i.recordIds }
+      }));
+      notices.push(...dataNotices);
+      if (!dry) {
+        const still = new Set(dataNotices.map((n) => n.dedupe_key));
+        const at = (/* @__PURE__ */ new Date()).toISOString();
+        const open = await page((f, t) => db.from("airtable_notifications").select("id, dedupe_key").eq("kind", "SHEET_DATA").eq("state", "OPEN").order("id").range(f, t));
+        const close = open.filter((n) => !still.has(n.dedupe_key)).map((n) => n.id);
+        for (let i = 0; i < close.length; i += 200)
+          await db.from("airtable_notifications").update({ state: "ACCEPTED", decided_by: "Airtable sync", decided_at: at }).in("id", close.slice(i, i + 200));
+        const back = [...still];
+        for (let i = 0; i < back.length; i += 200)
+          await db.from("airtable_notifications").update({ state: "OPEN", decided_by: null, decided_at: null }).in("dedupe_key", back.slice(i, i + 200)).eq("state", "ACCEPTED").eq("decided_by", "Airtable sync");
+      }
+    }
     const preview = dry ? { notices, online: notices.filter((n) => n.kind === "ONLINE_TICKET").map((n) => n.title), changes: [...changes].slice(0, 40) } : void 0;
     for (let i = 0; i < notices.length && !dry; i += 500) {
       const { error } = await db.from("airtable_notifications").upsert(notices.slice(i, i + 500), { onConflict: "dedupe_key", ignoreDuplicates: true });
@@ -3221,14 +3933,9 @@ async function syncAirtable(env) {
 // src/server/requestAlerts.ts
 import nodemailer from "nodemailer";
 
-// src/core/helpers/reqTokens.ts
-function reqTokensOf(req) {
-  return [...(req || "").toUpperCase().matchAll(/[A-Z]{2,6}\d{2,6}(?!\d)/g)].map((m) => m[0]);
-}
-
 // src/core/helpers/requestTotal.ts
 var SHEET_ISSUED = /^(issued|reissue)$/i;
-var r2 = (n) => Math.round(n * 100) / 100;
+var r24 = (n) => Math.round(n * 100) / 100;
 function sheetOnlySerials(req, books, sheet) {
   const want = req.trim().toUpperCase();
   const held2 = new Set(books.map((t) => ticketMatchKey(t.ticketNo)).filter(Boolean));
@@ -3254,17 +3961,17 @@ function requestNet(req, currency, books, sheet, voided = []) {
     fromSheet += r.net_cost;
     docs++;
   }
-  return { total: r2(fromBooks + fromSheet), fromBooks: r2(fromBooks), fromSheet: r2(fromSheet), refunded: r2(refunded), docs };
+  return { total: r24(fromBooks + fromSheet), fromBooks: r24(fromBooks), fromSheet: r24(fromSheet), refunded: r24(refunded), docs };
 }
 
 // src/server/requestAlerts.ts
-var fmt = (n) => n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+var fmt2 = (n) => n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 var local = (d) => new Date(d.getTime() + 3 * 36e5).toISOString().slice(0, 16).replace("T", " ");
 async function send(mail, a, total, at) {
   if (!mail.host || !mail.user || !mail.pass) throw new Error("Email is not set up on the server (SMTP_HOST, SMTP_USER, SMTP_PASS)");
   const port = Number(mail.port || 587);
   const t = nodemailer.createTransport({ host: mail.host, port, secure: port === 465, auth: { user: mail.user, pass: mail.pass } });
-  const goal = `${fmt(Number(a.threshold))} ${a.currency}`;
+  const goal = `${fmt2(Number(a.threshold))} ${a.currency}`;
   await t.sendMail({
     from: mail.from || mail.user,
     to: a.recipients.join(", "),
@@ -3272,9 +3979,9 @@ async function send(mail, a, total, at) {
     text: [
       `${a.req_num} has reached ${goal}.`,
       "",
-      `Net so far: ${fmt(total.total)} ${a.currency} (${total.docs} documents)`,
-      `  in our books: ${fmt(total.fromBooks)} ${a.currency}${total.refunded ? `, after ${fmt(total.refunded)} ${a.currency} of refunds` : ""}`,
-      total.fromSheet ? `  on the team's Airtable, not yet in a supplier report: ${fmt(total.fromSheet)} ${a.currency}` : "",
+      `Net so far: ${fmt2(total.total)} ${a.currency} (${total.docs} documents)`,
+      `  in our books: ${fmt2(total.fromBooks)} ${a.currency}${total.refunded ? `, after ${fmt2(total.refunded)} ${a.currency} of refunds` : ""}`,
+      total.fromSheet ? `  on the team's Airtable, not yet in a supplier report: ${fmt2(total.fromSheet)} ${a.currency}` : "",
       "",
       `Checked ${local(at)} (UTC+3). At cost, net of commission, refunds taken off - as the file is closed; voids and On Hold rows are not counted.`,
       "- Luxury Explorers reconciliation"
