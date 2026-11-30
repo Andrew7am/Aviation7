@@ -99,8 +99,10 @@ export function aviationProfit(rows: ProfitSheetRow[], ledger: Ticket[], from = 
   const only = new Set((opts.only ?? []).flatMap(reqTokensOf));
   const mineRow = (r: ProfitSheetRow) => !only.size || reqTokensOf(r.req_num).some(x => only.has(x));
   const gone = new Set([...voided].map(ticketMatchKey).filter(Boolean));
+  /* A booking reference our books hold as a ticket number (Riyadh Air's RX...) is a document too. */
+  const ourNos = new Set(ledger.map(t => ticketMatchKey(t.ticketNo || '')).filter(Boolean));
   const docsOf = (r: ProfitSheetRow) => [...new Set([...r.serials, ...teamSerials(r.emd || '').map(x => x.serial)]
-    .map(ticketMatchKey).filter(k => k && !isBookingRef(k)))];
+    .map(ticketMatchKey).filter(k => k && (!isBookingRef(k) || ourNos.has(k))))];
   const isSale = (r: ProfitSheetRow) => /^(issued|reissue)$/i.test((r.status || '').trim());
   /* A refund on a row of its own beside the Issued row is only the refund;
      the row itself turned to a refund is the sale as well. */
@@ -165,14 +167,20 @@ export function aviationProfit(rows: ProfitSheetRow[], ledger: Ticket[], from = 
       docs: docs.length ? docs : ours.map(t => t.ticketNo), quoted, currency,
     };
     const parts = ours.map(t => ourPart(t, currency));
+    /* Not compared, but still only this file's rows when the booking spans
+       others: the cut below is for compared bookings, this for the rest. */
+    const cutting = only.size > 0 && g.some(r => !mineRow(r)) && g.some(mineRow);
+    const rowsHere = cutting ? g.filter(mineRow) : g;
+    const early = cutting ? { ...base, key: rowsHere.map(r => r.record_id).join('+'), req: [...new Set(rowsHere.map(r => r.req_num))].join(', '),
+      quoted: r2(rowsHere.reduce((n, r) => n + (r.net_cost ?? 0), 0)), split: [...new Set(g.filter(r => !mineRow(r)).map(r => r.req_num).filter(Boolean))] } : base;
     if (currencies.length > 1) {
       const byCurrency: Record<string, number> = {};
-      for (const r of g) { const k = (r.currency || '').toUpperCase(); byCurrency[k] = r2((byCurrency[k] ?? 0) + (r.net_cost ?? 0)); }
-      out.push({ ...base, cost: null, profit: null, state: 'TWO_CURRENCIES', converted: false, mixedSheet: true, byCurrency });
+      for (const r of rowsHere) { const k = (r.currency || '').toUpperCase(); byCurrency[k] = r2((byCurrency[k] ?? 0) + (r.net_cost ?? 0)); }
+      out.push({ ...early, cost: null, profit: null, state: 'TWO_CURRENCIES', converted: false, mixedSheet: true, byCurrency });
       continue;
     }
-    if (!ours.length) { out.push({ ...base, cost: null, profit: null, state: 'NOT_IN_BOOKS', converted: false }); continue; }
-    if (ours.some(awaitsSupplier)) { out.push({ ...base, cost: null, profit: null, state: 'AWAITING_SUPPLIER', converted: false, ours: parts }); continue; }
+    if (!ours.length) { out.push({ ...early, cost: null, profit: null, state: 'NOT_IN_BOOKS', converted: false }); continue; }
+    if (ours.some(awaitsSupplier)) { out.push({ ...early, cost: null, profit: null, state: 'AWAITING_SUPPLIER', converted: false, ours: parts }); continue; }
     let converted = false, cost = 0, comm = 0, ok = true;
     /** One of ours in the quoted currency; null where it cannot be converted. */
     const inQuoted = (t: Ticket, v: number) => {
@@ -185,7 +193,7 @@ export function aviationProfit(rows: ProfitSheetRow[], ledger: Ticket[], from = 
       cost += v; comm += inQuoted(t, t.commission || 0) ?? 0;
       if ((t.currency || currency).toUpperCase() !== currency) converted = true;
     }
-    if (!ok) { out.push({ ...base, cost: null, profit: null, state: 'TWO_CURRENCIES', converted: false, ours: parts }); continue; }
+    if (!ok) { out.push({ ...early, cost: null, profit: null, state: 'TWO_CURRENCIES', converted: false, ours: parts }); continue; }
     /* One row, several tickets: its cost is sometimes the whole cell and
        sometimes each ticket's (UAEVP771: 860.00 on a row of four tickets at
        860.00 each). The reading nearer what the supplier charged is taken. */

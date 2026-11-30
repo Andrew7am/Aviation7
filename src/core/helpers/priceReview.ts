@@ -234,7 +234,9 @@ export function priceReview(rows: ProfitSheetRow[], ledger: Ticket[], opts: Pric
     if (!/cancel|refund/i.test(r.status || '') && !r.refund_amount) continue;
     const d = riyadhDay(r.issued_at);
     if (d < from || (to && d > to)) continue;
-    const docs = [...new Set(r.serials.map(ticketMatchKey).filter(k => k && !isBookingRef(k) && !gone.has(k)))].sort();
+    /* A booking reference our books hold as the ticket itself (Riyadh Air's
+       RX12239J3SJNR, 30 Nov 2026) is a document, not "no ticket number". */
+    const docs = [...new Set(r.serials.map(ticketMatchKey).filter(k => k && (!isBookingRef(k) || byDoc.has(k)) && !gone.has(k)))].sort();
     if (!docs.length) continue;
     const k = docs.join('/');
     refunds.set(k, [...(refunds.get(k) ?? []), r]);
@@ -341,7 +343,7 @@ export function priceReview(rows: ProfitSheetRow[], ledger: Ticket[], opts: Pric
     const day = riyadhDay(r.issued_at);
     if (day < from || (to && day > to) || (want.size && !reqTokensOf(r.req_num).some(x => want.has(x)))) continue;
     const all = [...new Set([...r.serials, ...String(r.emd || '').split(/[^0-9A-Z]+/i)].map(x => ticketMatchKey(x || '')).filter(Boolean))];
-    const docs = all.filter(k => !isBookingRef(k));
+    const docs = all.filter(k => !isBookingRef(k) || byDoc.has(k));
     const why = docs.length && docs.every(d => gone.has(d)) ? (v > 0 ? 'Voided in ours (Voids register); their sheet still charges operations for it' : 'Voided in ours (Voids register); their sheet gives operations this back')
       : !docs.length ? 'No ticket number on their row (booking reference only): nothing to match it on'
       : 'On their sheet; not matched to a ticket of ours';

@@ -307,5 +307,14 @@ console.log('\n15. Data not right: the same list for the review and the bell');
   check('a clean ticket: nothing', kinds(priceReview([row({})], [tk({})])), []);
 }
 
+console.log('\n16. A booking reference our books hold as the ticket (Riyadh Air, 30 Nov 2026)');
+{
+  const rows = [row({ serials: ['RX12239J3SJNR'], pnr: 'RX12239J3SJNR', status: 'Cancelled/Refunded', net_cost: 10120, refund_amount: 10100 }),
+    row({ record_id: 'r2', serials: ['RX12239J3SJNR'], pnr: 'RX12239J3SJNR', net_cost: 10120 })];
+  const ls = priceReview(rows, [tk({ ticketNo: 'RX12239J3SJNR', pnr: 'RX12239J3SJNR', amount: -10100, commission: 0, status: 'REFUND', source: 'Riyadh Air' })], { wholeFile: true });
+  check('its refund is compared, not "no ticket number"', ls.filter(l => l.kind === 'REFUND').map(l => [l.result, l.net]), [['REFUND_SAME', 10100]]);
+  check('...and is no data issue', sheetDataIssues(ls, rows).map(i => i.kind), []);
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

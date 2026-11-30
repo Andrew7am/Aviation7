@@ -2682,7 +2682,8 @@ function aviationProfit(rows, ledger, from = PROFIT_FROM, to = "", voided = [], 
   const only = new Set((opts.only ?? []).flatMap(reqTokensOf));
   const mineRow = (r) => !only.size || reqTokensOf(r.req_num).some((x) => only.has(x));
   const gone = new Set([...voided].map(ticketMatchKey).filter(Boolean));
-  const docsOf = (r) => [...new Set([...r.serials, ...teamSerials(r.emd || "").map((x) => x.serial)].map(ticketMatchKey).filter((k) => k && !isBookingRef(k)))];
+  const ourNos = new Set(ledger.map((t) => ticketMatchKey(t.ticketNo || "")).filter(Boolean));
+  const docsOf = (r) => [...new Set([...r.serials, ...teamSerials(r.emd || "").map((x) => x.serial)].map(ticketMatchKey).filter((k) => k && (!isBookingRef(k) || ourNos.has(k))))];
   const isSale = (r) => /^(issued|reissue)$/i.test((r.status || "").trim());
   const onSaleRows = new Set(rows.filter((r) => isSale(r) && (r.net_cost ?? 0) > 0).flatMap(docsOf));
   const refundedSale = (r) => !!opts.refunded && /cancel|refund/i.test(r.status || "") && docsOf(r).length > 0 && !docsOf(r).some((d) => onSaleRows.has(d));
@@ -2743,21 +2744,30 @@ function aviationProfit(rows, ledger, from = PROFIT_FROM, to = "", voided = [], 
       currency
     };
     const parts = ours.map((t) => ourPart(t, currency));
+    const cutting = only.size > 0 && g.some((r) => !mineRow(r)) && g.some(mineRow);
+    const rowsHere = cutting ? g.filter(mineRow) : g;
+    const early = cutting ? {
+      ...base,
+      key: rowsHere.map((r) => r.record_id).join("+"),
+      req: [...new Set(rowsHere.map((r) => r.req_num))].join(", "),
+      quoted: r2(rowsHere.reduce((n, r) => n + (r.net_cost ?? 0), 0)),
+      split: [...new Set(g.filter((r) => !mineRow(r)).map((r) => r.req_num).filter(Boolean))]
+    } : base;
     if (currencies.length > 1) {
       const byCurrency = {};
-      for (const r of g) {
+      for (const r of rowsHere) {
         const k = (r.currency || "").toUpperCase();
         byCurrency[k] = r2((byCurrency[k] ?? 0) + (r.net_cost ?? 0));
       }
-      out.push({ ...base, cost: null, profit: null, state: "TWO_CURRENCIES", converted: false, mixedSheet: true, byCurrency });
+      out.push({ ...early, cost: null, profit: null, state: "TWO_CURRENCIES", converted: false, mixedSheet: true, byCurrency });
       continue;
     }
     if (!ours.length) {
-      out.push({ ...base, cost: null, profit: null, state: "NOT_IN_BOOKS", converted: false });
+      out.push({ ...early, cost: null, profit: null, state: "NOT_IN_BOOKS", converted: false });
       continue;
     }
     if (ours.some(awaitsSupplier)) {
-      out.push({ ...base, cost: null, profit: null, state: "AWAITING_SUPPLIER", converted: false, ours: parts });
+      out.push({ ...early, cost: null, profit: null, state: "AWAITING_SUPPLIER", converted: false, ours: parts });
       continue;
     }
     let converted = false, cost = 0, comm = 0, ok = true;
@@ -2776,7 +2786,7 @@ function aviationProfit(rows, ledger, from = PROFIT_FROM, to = "", voided = [], 
       if ((t.currency || currency).toUpperCase() !== currency) converted = true;
     }
     if (!ok) {
-      out.push({ ...base, cost: null, profit: null, state: "TWO_CURRENCIES", converted: false, ours: parts });
+      out.push({ ...early, cost: null, profit: null, state: "TWO_CURRENCIES", converted: false, ours: parts });
       continue;
     }
     let perTicket = false;
@@ -3000,7 +3010,7 @@ function priceReview(rows, ledger, opts = {}) {
     if (!/cancel|refund/i.test(r.status || "") && !r.refund_amount) continue;
     const d = riyadhDay(r.issued_at);
     if (d < from || to && d > to) continue;
-    const docs = [...new Set(r.serials.map(ticketMatchKey).filter((k2) => k2 && !isBookingRef(k2) && !gone.has(k2)))].sort();
+    const docs = [...new Set(r.serials.map(ticketMatchKey).filter((k2) => k2 && (!isBookingRef(k2) || byDoc.has(k2)) && !gone.has(k2)))].sort();
     if (!docs.length) continue;
     const k = docs.join("/");
     refunds.set(k, [...refunds.get(k) ?? [], r]);
@@ -3144,7 +3154,7 @@ function priceReview(rows, ledger, opts = {}) {
     const day = riyadhDay(r.issued_at);
     if (day < from || to && day > to || want.size && !reqTokensOf(r.req_num).some((x) => want.has(x))) continue;
     const all = [...new Set([...r.serials, ...String(r.emd || "").split(/[^0-9A-Z]+/i)].map((x) => ticketMatchKey(x || "")).filter(Boolean))];
-    const docs = all.filter((k) => !isBookingRef(k));
+    const docs = all.filter((k) => !isBookingRef(k) || byDoc.has(k));
     const why = docs.length && docs.every((d) => gone.has(d)) ? v > 0 ? "Voided in ours (Voids register); their sheet still charges operations for it" : "Voided in ours (Voids register); their sheet gives operations this back" : !docs.length ? "No ticket number on their row (booking reference only): nothing to match it on" : "On their sheet; not matched to a ticket of ours";
     const code = docs.length && docs.every((d) => gone.has(d)) ? v > 0 ? "VOID_CHARGED" : "VOID_GIVEN_BACK" : !docs.length ? "NO_TICKET_NUMBER" : "NOT_MATCHED";
     out.push({
