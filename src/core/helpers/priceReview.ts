@@ -1,5 +1,5 @@
 import type { Ticket } from '../../types';
-import { aviationProfit, toCurrency, riyadhDay, ourPart, PROFIT_FROM, type ProfitSheetRow, type OurPart } from './aviationProfit';
+import { aviationProfit, toCurrency, riyadhDay, ourPart, longRef, PROFIT_FROM, type ProfitSheetRow, type OurPart } from './aviationProfit';
 import { ticketMatchKey, isBookingRef } from './ticketIdentity';
 import { reqTokensOf } from './reqTokens';
 import { isHiddenProfit, withoutAvMark } from './aviationMark';
@@ -160,6 +160,8 @@ export function priceReview(rows: ProfitSheetRow[], ledger: Ticket[], opts: Pric
     if ((t.status || '').toUpperCase() === 'FUND') continue;
     const k = ticketMatchKey(t.ticketNo || '');
     if (k) byDoc.set(k, [...(byDoc.get(k) ?? []), t]);
+    const p = longRef(t.pnr);
+    if (p && p !== k) byDoc.set(p, [...(byDoc.get(p) ?? []), t]);
   }
   const want = new Set((opts.requests ?? []).flatMap(reqTokensOf));
   /* A file's money is their rows for it (29 Nov 2026): a row they charge to
@@ -250,7 +252,7 @@ export function priceReview(rows: ProfitSheetRow[], ledger: Ticket[], opts: Pric
     if (!inScope(first.req_num, docs)) continue;
     const currency = (first.currency || '').toUpperCase();
     const given = g.some(r => r.refund_amount != null) ? r2(g.reduce((n, r) => n + (r.refund_amount ?? 0), 0)) : null;
-    const ours = docs.flatMap(d => byDoc.get(d) ?? []).filter(t => (t.amount || 0) < 0 && !isHiddenProfit(t));
+    const ours = [...new Map(docs.flatMap(d => byDoc.get(d) ?? []).map(t => [t.id, t])).values()].filter(t => (t.amount || 0) < 0 && !isHiddenProfit(t));
     const parts = ours.map(t => ourPart(t, currency));
     let back = 0, recalled = 0, converted = false, ok = true;
     for (const t of ours) {

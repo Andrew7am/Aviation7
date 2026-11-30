@@ -85,6 +85,10 @@ const nearDay = (a: string, b: string) => {
   return !Number.isNaN(x) && !Number.isNaN(y) && Math.abs(x - y) / 86_400_000 <= BOOKING_DAYS_APART;
 };
 
+/** A booking reference long enough to be one booking for good (Riyadh Air's
+ *  RX12239J3SJNR), unlike a six-letter PNR an airline reuses: its key, or ''. */
+export const longRef = (pnr?: string) => { const k = ticketMatchKey(pnr || ''); return k && isBookingRef(k) && k.length >= 10 ? k : ''; };
+
 export function aviationProfit(rows: ProfitSheetRow[], ledger: Ticket[], from = PROFIT_FROM, to = '',
   /** Documents the supplier voided: never billed, so no cost and no profit. */
   voided: Iterable<string> = [],
@@ -100,7 +104,7 @@ export function aviationProfit(rows: ProfitSheetRow[], ledger: Ticket[], from = 
   const mineRow = (r: ProfitSheetRow) => !only.size || reqTokensOf(r.req_num).some(x => only.has(x));
   const gone = new Set([...voided].map(ticketMatchKey).filter(Boolean));
   /* A booking reference our books hold as a ticket number (Riyadh Air's RX...) is a document too. */
-  const ourNos = new Set(ledger.map(t => ticketMatchKey(t.ticketNo || '')).filter(Boolean));
+  const ourNos = new Set(ledger.flatMap(t => [ticketMatchKey(t.ticketNo || ''), longRef(t.pnr)]).filter(Boolean));
   const docsOf = (r: ProfitSheetRow) => [...new Set([...r.serials, ...teamSerials(r.emd || '').map(x => x.serial)]
     .map(ticketMatchKey).filter(k => k && (!isBookingRef(k) || ourNos.has(k))))];
   const isSale = (r: ProfitSheetRow) => /^(issued|reissue)$/i.test((r.status || '').trim());
@@ -140,6 +144,10 @@ export function aviationProfit(rows: ProfitSheetRow[], ledger: Ticket[], from = 
     if ((t.status || '').toUpperCase() === 'FUND' || (t.amount || 0) < 0) continue;
     const k = ticketMatchKey(t.ticketNo || '');
     if (k) bySerial.set(k, [...(bySerial.get(k) ?? []), t]);
+    /* Its long booking reference too (Riyadh Air's RX12239J3SJNR on our BSP
+       ticket 2100133065): one booking, whatever the dates (30 Nov 2026). */
+    const p = longRef(t.pnr);
+    if (p && p !== k) bySerial.set(p, [...(bySerial.get(p) ?? []), t]);
   }
 
   const out: ProfitLine[] = [];

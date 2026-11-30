@@ -2678,11 +2678,15 @@ var nearDay2 = (a, b) => {
   const x = Date.parse(a), y = Date.parse(String(b || "").slice(0, 10));
   return !Number.isNaN(x) && !Number.isNaN(y) && Math.abs(x - y) / 864e5 <= BOOKING_DAYS_APART;
 };
+var longRef = (pnr) => {
+  const k = ticketMatchKey(pnr || "");
+  return k && isBookingRef(k) && k.length >= 10 ? k : "";
+};
 function aviationProfit(rows, ledger, from = PROFIT_FROM, to = "", voided = [], opts = {}) {
   const only = new Set((opts.only ?? []).flatMap(reqTokensOf));
   const mineRow = (r) => !only.size || reqTokensOf(r.req_num).some((x) => only.has(x));
   const gone = new Set([...voided].map(ticketMatchKey).filter(Boolean));
-  const ourNos = new Set(ledger.map((t) => ticketMatchKey(t.ticketNo || "")).filter(Boolean));
+  const ourNos = new Set(ledger.flatMap((t) => [ticketMatchKey(t.ticketNo || ""), longRef(t.pnr)]).filter(Boolean));
   const docsOf = (r) => [...new Set([...r.serials, ...teamSerials(r.emd || "").map((x) => x.serial)].map(ticketMatchKey).filter((k) => k && (!isBookingRef(k) || ourNos.has(k))))];
   const isSale = (r) => /^(issued|reissue)$/i.test((r.status || "").trim());
   const onSaleRows = new Set(rows.filter((r) => isSale(r) && (r.net_cost ?? 0) > 0).flatMap(docsOf));
@@ -2716,6 +2720,8 @@ function aviationProfit(rows, ledger, from = PROFIT_FROM, to = "", voided = [], 
     if ((t.status || "").toUpperCase() === "FUND" || (t.amount || 0) < 0) continue;
     const k = ticketMatchKey(t.ticketNo || "");
     if (k) bySerial.set(k, [...bySerial.get(k) ?? [], t]);
+    const p = longRef(t.pnr);
+    if (p && p !== k) bySerial.set(p, [...bySerial.get(p) ?? [], t]);
   }
   const out = [];
   for (const g of groups.values()) {
@@ -2893,6 +2899,8 @@ function priceReview(rows, ledger, opts = {}) {
     if ((t.status || "").toUpperCase() === "FUND") continue;
     const k = ticketMatchKey(t.ticketNo || "");
     if (k) byDoc.set(k, [...byDoc.get(k) ?? [], t]);
+    const p = longRef(t.pnr);
+    if (p && p !== k) byDoc.set(p, [...byDoc.get(p) ?? [], t]);
   }
   const want = new Set((opts.requests ?? []).flatMap(reqTokensOf));
   const inScope = (theirReq, docs) => !want.size || reqTokensOf(theirReq).some((r) => want.has(r)) || !opts.wholeFile && docs.some((d) => (byDoc.get(ticketMatchKey(d)) ?? []).some((t) => reqTokensOf(t.reqNum || "").some((r) => want.has(r))));
@@ -3022,7 +3030,7 @@ function priceReview(rows, ledger, opts = {}) {
     if (!inScope(first2.req_num, docs)) continue;
     const currency = (first2.currency || "").toUpperCase();
     const given = g.some((r) => r.refund_amount != null) ? r22(g.reduce((n, r) => n + (r.refund_amount ?? 0), 0)) : null;
-    const ours = docs.flatMap((d) => byDoc.get(d) ?? []).filter((t) => (t.amount || 0) < 0 && !isHiddenProfit(t));
+    const ours = [...new Map(docs.flatMap((d) => byDoc.get(d) ?? []).map((t) => [t.id, t])).values()].filter((t) => (t.amount || 0) < 0 && !isHiddenProfit(t));
     const parts = ours.map((t) => ourPart(t, currency));
     let back = 0, recalled = 0, converted = false, ok = true;
     for (const t of ours) {

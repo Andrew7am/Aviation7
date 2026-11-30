@@ -314,6 +314,12 @@ console.log('\n16. A booking reference our books hold as the ticket (Riyadh Air,
   const ls = priceReview(rows, [tk({ ticketNo: 'RX12239J3SJNR', pnr: 'RX12239J3SJNR', amount: -10100, commission: 0, status: 'REFUND', source: 'Riyadh Air' })], { wholeFile: true });
   check('its refund is compared, not "no ticket number"', ls.filter(l => l.kind === 'REFUND').map(l => [l.result, l.net]), [['REFUND_SAME', 10100]]);
   check('...and is no data issue', sheetDataIssues(ls, rows).map(i => i.kind), []);
+  // Ours under the BSP ticket number with the booking as its PNR: matched on the PNR, months apart.
+  const ledger2 = [tk({ ticketNo: '2100133065', pnr: 'RX12239J3SJNR', amount: 10120, commission: 0, date: '2026-09-03' }),
+    tk({ ticketNo: '2100133065', pnr: 'RX12239J3SJNR', amount: -10100, commission: 0, status: 'REFUND', date: '2026-11-16' })];
+  const l2 = priceReview(rows, ledger2, { wholeFile: true });
+  check('the RX booking against our ticket 2100133065, by its PNR', l2.map(l => [l.kind, l.result]).sort(), [['REFUND', 'REFUND_SAME'], ['SALE', 'EXACTLY_NET']]);
+  check('...nothing left uncompared', priceTotals(l2, false).map(t => [t.charged, t.net, t.uncompared]), [[20, 20, 0]]);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);
