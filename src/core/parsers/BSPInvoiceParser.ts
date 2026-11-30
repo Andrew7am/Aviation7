@@ -490,6 +490,8 @@ export const BSPInvoiceParser: VendorParser = {
         // rows from IATA tracking and from wallet matching.
         source: IATA_VENDOR,
         channel,
+        // Paid on the company's card or in cash: only cash is remitted to IATA.
+        ...(columns.fop !== undefined || card ? { fop: card ? 'CC' : 'CA' } : {}),
         rawType: trnc,
         ...(relatedTicket ? { relatedTicket } : {}),
       });

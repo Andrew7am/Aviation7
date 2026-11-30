@@ -69,20 +69,20 @@ export const IataStatement: React.FC<{
 
   const exportXls = async () => {
     const XLSX = await xlsx();
-    const head = ['Date', 'Reference', 'Vendor', 'Type', 'REQ no', 'AL CODE', 'Airlines', 'Document no', 'Name', 'Amount', 'Commission', 'DR', 'CR', 'Balance'];
+    const head = ['Date', 'Reference', 'Vendor', 'Type', 'FP', 'REQ no', 'AL CODE', 'Airlines', 'Document no', 'Name', 'Amount', 'Commission', 'DR', 'CR', 'Balance'];
     const rows: (string | number)[][] = [
       ['International Air Transport Association SOA'],
       [`From ${st.from} to ${st.to || today()}, AED. From our books: IATA BSP and the portals paid through IATA.`],
       [],
       head,
-      [st.from, '', '', '', 'OPENING BALANCE', '', '', '', '', '', '', '', '', st.opening],
-      ...shown.map(l => [l.date, l.reference, l.vendor, l.status, l.reqNum, l.airlineCode, airlineName(l.airlineCode) || '', l.document,
+      [st.from, '', '', '', '', 'OPENING BALANCE', '', '', '', '', '', '', '', '', st.opening],
+      ...shown.map(l => [l.date, l.reference, l.vendor, l.status, l.fop, l.reqNum, l.airlineCode, airlineName(l.airlineCode) || '', l.document,
         l.passenger, l.kind === 'TICKET' ? l.gross : '', l.commission || '', l.dr || '', l.cr || '', l.balance]),
       [],
-      ['', '', '', '', 'TOTAL', '', '', '', '', '', '', st.refunded + st.paid, st.charged, st.closing],
+      ['', '', '', '', '', 'TOTAL', '', '', '', '', '', '', st.refunded + st.paid, st.charged, st.closing],
     ];
     const ws = XLSX.utils.aoa_to_sheet(rows);
-    ws['!cols'] = [11, 26, 16, 9, 18, 8, 22, 13, 30, 12, 11, 12, 12, 13].map(w => ({ wch: w }));
+    ws['!cols'] = [11, 26, 16, 9, 5, 18, 8, 22, 13, 30, 12, 11, 12, 12, 13].map(w => ({ wch: w }));
     const wb = XLSX.utils.book_new();
     XLSX.utils.book_append_sheet(wb, ws, 'IATA SOA');
     XLSX.writeFile(wb, `IATA_statement_${st.from}_to_${st.to || today()}.xlsx`);
@@ -163,6 +163,13 @@ export const IataStatement: React.FC<{
         </div>
       )}
 
+      {(st.card !== 0 || st.unstated > 0) && (
+        <div className="text-xs text-slate-500 space-y-0.5">
+          {st.card !== 0 && <div>Paid on the company's card: {fmt(st.card)} AED, marked CARD - on the statement and on their requests, but IATA collects none of it, so it moves no balance.</div>}
+          {st.unstated > 0 && <div className="text-amber-700">{many(st.unstated, 'document')} with no form of payment yet, counted as cash: upload their sales report (TJQ) again to learn which were paid by card.</div>}
+        </div>
+      )}
+
       {byVendor.length > 1 && (
         <div className="flex flex-wrap gap-2 text-xs">
           {byVendor.map(([v, x]) => (
@@ -222,6 +229,7 @@ export const IataStatement: React.FC<{
                 <td className="px-3 py-1.5 font-sans whitespace-nowrap">
                   <span className={l.kind === 'PAYMENT' ? 'font-bold text-emerald-700' : l.vendor === 'IATA BSP' ? 'text-slate-500' : 'font-bold text-purple-700'}>{l.vendor}</span>
                   {l.status && l.status !== 'ISSUE' && l.kind === 'TICKET' && <span className="ml-1 text-micro text-slate-400">{l.status}</span>}
+                  {l.card && <span className="ml-1 px-1 rounded text-micro font-bold bg-amber-100 text-amber-800" title="Paid on the company's card: IATA collects none of it">CARD</span>}
                 </td>
                 <td className="px-3 py-1.5 text-purple-700 whitespace-nowrap">{l.reqNum}</td>
                 <td className="px-3 py-1.5 font-sans text-slate-500 whitespace-nowrap">{l.airlineCode}{airlineName(l.airlineCode) ? ` ${airlineName(l.airlineCode)}` : ''}</td>

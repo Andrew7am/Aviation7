@@ -43,6 +43,7 @@ type TicketRow = {
   original_amount?: number | string | null;
   fx_rate?: number | string | null;
   related_ticket: string | null;
+  fop?: string | null;
 };
 
 /**
@@ -99,6 +100,7 @@ function rowToTicket(r: TicketRow): Ticket {
     confirmedAt: r.confirmed_at ?? undefined,
     originalAmount: r.original_amount == null ? undefined : Number(r.original_amount),
     fxRate: r.fx_rate == null ? undefined : Number(r.fx_rate),
+    fop: r.fop ?? undefined,
   };
 }
 
@@ -138,6 +140,7 @@ function ticketToRow(t: Ticket, userId: string) {
     confirmed_at: t.confirmedAt ?? null,
     original_amount: t.originalAmount ?? null,
     fx_rate: t.fxRate ?? null,
+    fop: t.fop ?? null,
   };
 }
 
@@ -283,6 +286,9 @@ export class TicketService {
       if (ticket.route?.trim())         patch.route          = ticket.route;
       if (ticket.passengerName?.trim()) patch.passenger_name = ticket.passengerName;
       if (ticket.pnr?.trim())           patch.pnr            = ticket.pnr;
+      // How it was paid, when this report says: a sales report re-uploaded
+      // for it is how the tickets already held learn it.
+      if (ticket.fop?.trim())           patch.fop            = ticket.fop;
       // Cabin travels as a pair, and only when the incoming row actually
       // carries one — a report with no cabin column must not blank a cabin
       // the ledger already holds.
@@ -318,6 +324,7 @@ export class TicketService {
       if (ticket.route?.trim())         patch.route          = ticket.route;
       if (ticket.passengerName?.trim()) patch.passenger_name = ticket.passengerName;
       if (ticket.serial != null) patch.serial = ticket.serial;
+      if (ticket.fop?.trim()) patch.fop = ticket.fop;
       const { error } = await supabase
         .from('tickets')
         .update(patch)
@@ -547,6 +554,7 @@ export class TicketService {
       confirmedAt:     'confirmed_at',
       originalAmount:  'original_amount',
       fxRate:          'fx_rate',
+      fop:             'fop',
     };
     const row: Record<string, unknown> = {};
     for (const [key, value] of Object.entries(patch)) {

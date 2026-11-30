@@ -85,6 +85,7 @@ const TRACKED: [keyof Ticket, string][] = [
   ['passengerName', 'Passenger'],
   ['route', 'Route'],
   ['cabinRaw', 'Cabin'],
+  ['fop', 'Paid by'],
 ];
 
 /**
@@ -153,6 +154,8 @@ function settlesNothing(held: Ticket, incoming: Ticket): boolean {
   // Same number, different bucket. Left out, a vendor correcting the currency
   // of a figure was reported as a row with nothing to do.
   if (incoming.currency && (held.currency || '') !== incoming.currency) return false;
+  // Cash or card, newly stated: the row has something to learn.
+  if (incoming.fop && (held.fop || '') !== incoming.fop) return false;
   return true;
 }
 
@@ -263,6 +266,7 @@ export function detectDuplicatesAgainstExisting(
           date:       t.date || doc.date,
           status:     t.status || doc.status,
           channel:    t.channel || 'BSP',
+          fop:        t.fop || doc.fop,
           serial:     t.serial ?? doc.serial,
           // The portal usually carries the req number and the invoice does not.
           reqNum:     doc.reqNum?.trim() ? doc.reqNum : t.reqNum,
@@ -306,6 +310,7 @@ export function detectDuplicatesAgainstExisting(
         date:       t.date || existing.date,
         status:     t.status || existing.status,
         channel:    t.channel,
+        fop:        t.fop || existing.fop,
         // The sales report carries the vendor's own sequence number and the
         // PNR; the invoice carries neither. Keep what the ledger already has.
         serial:     existing.serial ?? t.serial,
@@ -363,6 +368,7 @@ export function detectDuplicatesAgainstExisting(
         date:       t.date || existing.date,
         status:     t.status || existing.status,
         channel:    t.channel ?? existing.channel,
+        fop:        t.fop || existing.fop,
         serial:     t.serial ?? existing.serial,
         reqNum:     existing.reqNum?.trim() ? existing.reqNum : t.reqNum,
         // Fill in only what the ledger is missing. The newer export carries
@@ -384,7 +390,8 @@ export function detectDuplicatesAgainstExisting(
       adds(t.route, existing.route) ||
       adds(t.passengerName, existing.passengerName) ||
       adds(t.pnr, existing.pnr) ||
-      adds(t.reqNum, existing.reqNum)
+      adds(t.reqNum, existing.reqNum) ||
+      (!!t.fop && t.fop !== existing.fop)
     );
 
     // REFUND / FUND / ADM / ACM. dupKey() gives these a status-scoped format
@@ -459,6 +466,7 @@ export function mergeImported(
       route:         u.route?.trim()         ? u.route         : cur.route,
       passengerName: u.passengerName?.trim() ? u.passengerName : cur.passengerName,
       pnr:           u.pnr?.trim()           ? u.pnr           : cur.pnr,
+      fop:           u.fop?.trim()           ? u.fop           : cur.fop,
     });
   }
 
@@ -476,6 +484,7 @@ export function mergeImported(
       serial:     s.serial ?? cur.serial,
       route:         s.route         || cur.route,
       passengerName: s.passengerName || cur.passengerName,
+      fop:           s.fop           || cur.fop,
     });
   }
 

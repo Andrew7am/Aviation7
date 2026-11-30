@@ -1,5 +1,5 @@
 import type { Ticket, VendorBalance, BalanceTopUp } from '../../types';
-import { vendorMatchesSource, drawsOnWallet } from './walletMath';
+import { vendorMatchesSource, drawsOnWallet, paidByCard } from './walletMath';
 
 /**
  * The IATA statement of account, from our own books, laid out the way the
@@ -38,6 +38,11 @@ export interface IataLine {
   dr: number;
   /** Our balance with IATA after this line: positive is credit we hold. */
   balance: number;
+  /** Paid on the company's card: on the statement, but IATA collects none of
+   *  it, so it moves no balance (CR and DR stay 0). */
+  card?: boolean;
+  /** How it was paid, as BSP states it: CA, CC, or '' when not stated. */
+  fop: string;
   reference: string;
   ticketId?: string;
 }
@@ -56,12 +61,16 @@ export interface IataStatement {
   closing: number;
   /** Documents of IATA's dated before the wallet opened: settled before it, not on this statement. */
   beforeOpening: number;
+  /** Paid on the company's card inside the range: their fare, net. */
+  card: number;
+  /** Documents inside the range whose form of payment no report has stated yet. */
+  unstated: number;
 }
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
 const day = (s?: string) => (s || '').slice(0, 10);
 
-/** Every document the IATA wallet draws on, as the wallet counts it. */
+/** Every IATA document of the wallet's time, cash or card. */
 export function iataDocuments(wallet: VendorBalance, tickets: Ticket[]): Ticket[] {
   return tickets.filter(t => vendorMatchesSource(wallet.vendorName, t.source || '')
     && (t.status || '').toUpperCase() !== 'FUND'
@@ -85,12 +94,14 @@ export function iataStatement(
     const comm = Number(t.commission) || 0;
     const sign = amt < 0 ? -1 : 1;
     const gross = t.totalDoc ? sign * Math.abs(Number(t.totalDoc)) : r2(amt + comm);
+    const card = paidByCard(t);
     evs.push({ date: day(t.date), order: 0, line: {
       kind: 'TICKET', date: day(t.date), vendor: t.source || '', status: (t.status || '').toUpperCase(),
       reqNum: t.reqNum || '', airlineCode: t.airlineCode || '', document: t.ticketNo || '',
       passenger: t.passengerName || '', gross: r2(gross), commission: r2(comm),
-      cr: amt > 0 ? r2(amt) : 0, dr: amt < 0 ? r2(-amt) : 0,
+      cr: !card && amt > 0 ? r2(amt) : 0, dr: !card && amt < 0 ? r2(-amt) : 0,
       reference: t.vendorReference || t.reportName || '', ticketId: t.id,
+      fop: (t.fop || '').toUpperCase(), ...(card ? { card: true } : {}),
     } });
   }
   for (const p of pays) {
@@ -98,7 +109,7 @@ export function iataStatement(
     evs.push({ date: day(p.date), order: 1, line: {
       kind: 'PAYMENT', date: day(p.date), vendor: 'Payment', status: amt < 0 ? 'WITHDRAWAL' : 'PAYMENT',
       reqNum: '', airlineCode: '', document: '', passenger: p.note || '', gross: 0, commission: 0,
-      cr: amt < 0 ? r2(-amt) : 0, dr: amt > 0 ? r2(amt) : 0, reference: p.note || '',
+      cr: amt < 0 ? r2(-amt) : 0, dr: amt > 0 ? r2(amt) : 0, reference: p.note || '', fop: '',
     } });
   }
   evs.sort((a, b) => a.date.localeCompare(b.date) || a.order - b.order
@@ -120,7 +131,11 @@ export function iataStatement(
   const beforeOpening = openedOn
     ? tickets.filter(t => vendorMatchesSource(wallet.vendorName, t.source || '') && day(t.date) && day(t.date) < openedOn).length
     : 0;
+  const docsIn = lines.filter(l => l.kind === 'TICKET');
+  const net = (l: IataLine) => l.gross - l.commission;
   return {
+    card: r2(docsIn.filter(l => l.card).reduce((n, l) => n + net(l), 0)),
+    unstated: docsIn.filter(l => !l.fop).length,
     vendorName: wallet.vendorName, openedOn, from, to: range.to || '', opening: r2(opening), lines,
     charged, refunded, paid, closing: r2(opening - charged + refunded + paid), beforeOpening,
   };

@@ -7,6 +7,8 @@
 import { iataStatement } from '../src/core/helpers/iataStatement';
 import { calcVendorBalance, vendorMatchesSource } from '../src/core/helpers/walletMath';
 import type { Ticket, VendorBalance, BalanceTopUp } from '../src/types';
+import { IATAParser, fopOf } from '../src/core/parsers/IATAParser';
+import { detectDuplicatesAgainstExisting, mergeImported } from '../src/core/ImportEngine';
 
 let pass = 0, fail = 0;
 const check = (name: string, got: unknown, want: unknown) => {
@@ -68,6 +70,47 @@ check('payment after the documents of its day', r.lines.map(l => l.kind), ['TICK
 check('closing of the range = its last balance', r.closing, r.lines[r.lines.length - 1].balance);
 const early = iataStatement(wallet, tickets, topUps, { from: '2026-01-01' });
 check('a range before the opening starts at the opening', early.from, '2026-11-16');
+
+console.log('\nCard sales: on the statement, off the balance');
+{
+  const withCard = [...tickets, tk({ date: '2026-11-21', amount: 9000, commission: 200, totalDoc: 9200, fop: 'CC' } as Partial<Ticket>),
+    tk({ date: '2026-11-21', amount: 1000, totalDoc: 1000, fop: 'CA' } as Partial<Ticket>)];
+  const c = iataStatement(wallet, withCard, topUps);
+  check('a card sale moves no balance', c.closing, s.closing - 1000);
+  check('= Vendor Credit, which leaves card out too', c.closing, calcVendorBalance(wallet, withCard, topUps));
+  const line = c.lines.find(l => l.card)!;
+  check('the card line: gross shown, CR and DR 0', [line.gross, line.cr, line.dr, line.fop], [9200, 0, 0, 'CC']);
+  check('card total = its net cost', c.card, 9000);
+  check('documents with no form of payment counted', c.unstated, 5);
+}
+
+console.log('\nThe sales report (TJQ): FP read, a range-dated row says so');
+{
+  const PRE = [['Agy no', '86219136', '', 'Report date range', '25NOV-28NOV', '', 'Currency', 'AED'], ['Office', 'DXBAD32AQ'], ['Agent', 'ALL', '', 'Current date', '30-NOV-2026'], []];
+  const H = ['SEQ NO', 'A/L', 'DOC NUMBER', 'TOTAL DOC', 'TAX', 'FEE', 'COMM', 'AGENT', 'FP', 'PAX NAME', 'AS', 'RLOC', 'TRNC'];
+  const row = (doc: string, fp: string) => ['1', '065', doc, '1500.00', '200.00', '0.00', '0.00', '0.00', fp, 'TEST/PAX', 'AB', 'ABC123', 'TKTT'];
+  const r = IATAParser.parse([row('5513853751', 'CC'), row('5513853752', 'CA'), row('5513853753', '')], H, 'AED', undefined, PRE);
+  check('card, cash, unstated', r.rows.map(x => x.fop ?? ''), ['CC', 'CA', '']);
+  check('dated the range\'s first day', r.rows[0].date, '2026-11-25');
+  check('and carries the range', r.rows[0].dateRange, { from: '2026-11-25', to: '2026-11-28' });
+  const one = IATAParser.parse([row('5513853751', 'CA')], H, 'AED', undefined, [['Agy no', '86219136', '', 'Report date range', '25NOV', '', 'Currency', 'AED'], ['Agent', 'ALL', '', 'Current date', '30-NOV-2026'], []]);
+  check('a one-day report carries no range', one.rows[0].dateRange, undefined);
+  check('fopOf reads CC with a card type', fopOf('CCVI'), 'CC');
+}
+
+console.log('\nA sales report uploaded again teaches held tickets how they were paid');
+{
+  const held = tk({ ticketNo: '5513853751', date: '2026-11-25', amount: 1500, totalDoc: 1500, reqNum: 'KSAML2989' });
+  const again = { ...held, id: 'new', fop: 'CC', reqNum: '' } as Ticket;
+  const d = detectDuplicatesAgainstExisting([again], [held]);
+  check('an update, not a duplicate', [d.updates.length, d.duplicates.length, d.fresh.length], [1, 0, 0]);
+  check('onto the held row', d.updates[0]?.id, held.id);
+  check('carrying CC', d.updates[0]?.fop, 'CC');
+  const merged = mergeImported([held], [], d.updates);
+  check('the list on screen learns it, keeping the request', [merged[0].fop, merged[0].reqNum], ['CC', 'KSAML2989']);
+  const same = detectDuplicatesAgainstExisting([{ ...again, fop: 'CC' }], [{ ...held, fop: 'CC' }]);
+  check('known already: a duplicate', [same.updates.length, same.duplicates.length], [0, 1]);
+}
 
 console.log(`\n${pass} passed, ${fail} failed`);
 if (fail > 0) process.exit(1);

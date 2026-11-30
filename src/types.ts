@@ -60,6 +60,10 @@ export interface Ticket {
    *  matching keys on, so putting a channel there would move the row to a
    *  different (or non-existent) wallet. NULL for single-channel vendors. */
   channel?: string;
+  /** How it was paid, from BSP's FP column: 'CA' cash - remitted to IATA,
+   *  it uses the Remittance Holding Capacity - or 'CC' the company's card,
+   *  which IATA never collects (it still costs the fare). Unset: not stated. */
+  fop?: string;
   /** What this row's Balance Payable carries above its own Fare. Twenty-one
    *  Ibtekar rows do it, by about ten riyals each, and no other vendor does it
    *  at all. The row stays in the ledger and in every total it is part of;

@@ -8,6 +8,15 @@ import { normalizeStatus, type NormalizedStatus } from '../helpers/normalizeStat
 import { readReportPeriod } from '../helpers/reportPeriod';
 import { sourceForOffice } from '../config/bspOffices';
 
+/** BSP's form of payment: CC (and CC-anything) the card, CA/CASH cash. */
+export const fopOf = (v: string): string => {
+  const s = (v || '').trim().toUpperCase();
+  if (!s) return '';
+  if (/^CC/.test(s)) return 'CC';
+  if (/^CA/.test(s)) return 'CA';
+  return s.slice(0, 4);
+};
+
 export const IATAParser: VendorParser = {
   id:   'IATA',
   name: 'IATA BSP',
@@ -56,6 +65,8 @@ export const IATAParser: VendorParser = {
     const iTotal  = col(headers, 'total', 'TOTAL DOC', 'TOTALDOC');
     const iNet    = col(headers, 'NET', 'net');
     const iComm   = col(headers, 'COMM', 'comm', 'commission');
+    /* Form of payment: CA cash (remitted to IATA), CC card (the company's). */
+    const iFop    = col(headers, 'FP', 'FOP', 'form of payment');
     /**
      * What each document IS, in whichever column this BSP export names it.
      *
@@ -146,8 +157,10 @@ export const IATAParser: VendorParser = {
       // the report's own range stand in for it.
       const rowDate = parseDate(cell(row, iDate));
       let date = rowDate;
+      let dateRange: { from: string; to: string } | undefined;
       if (!date && period.from) {
         date = period.from;
+        if (!period.exact && period.to && period.to !== period.from) dateRange = { from: period.from, to: period.to };
         fromPeriod++;
         if (!period.exact) approximate++;
       }
@@ -168,6 +181,8 @@ export const IATAParser: VendorParser = {
         amount:         finalAmt,
         totalDoc:       Math.abs(total) || Math.abs(finalAmt),
         commission:     comm,
+        ...(fopOf(cell(row, iFop)) ? { fop: fopOf(cell(row, iFop)) } : {}),
+        ...(dateRange ? { dateRange } : {}),
         reqNum:         req,
         vendorReference: cell(row, iReq),
         status,

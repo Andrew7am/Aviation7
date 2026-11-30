@@ -164,6 +164,7 @@ export function useImport(userId: string) {
         transactionType: (r.reissueOf || r.freeReissue) && !r.amount ? 'REISSUE' : r.status,
         closed:          r.closed ?? false,
         channel:         r.channel,
+        ...(r.fop ? { fop: r.fop } : {}),
         cabinClass:      r.cabinClass,
         cabinRaw:        r.cabinRaw,
         relatedTicket:   r.relatedTicket,
@@ -191,6 +192,24 @@ export function useImport(userId: string) {
           }
         } catch (e) { console.error('requests from Airtable', e); }
       }
+      /* A sales report pulled for several days gives no day per ticket: every
+         row took the first. A sale the team logged inside that range takes
+         the team's day - the BSP invoice settles the exact one later. */
+      const ranged = rows.map((r, i) => ({ r, t: rawTickets[i] })).filter(x => x.r.dateRange && x.t.amount >= 0);
+      let redated = 0;
+      if (ranged.length) {
+        try {
+          const days = await new AirtableService().issuedDays(ranged.map(x => x.t.ticketNo));
+          for (const { r, t } of ranged) {
+            const d = days.get(t.ticketNo);
+            if (d && d >= r.dateRange!.from && d <= r.dateRange!.to && d !== t.date) { t.date = d; redated++; }
+          }
+        } catch (e) { console.error('issue days from Airtable', e); }
+      }
+      if (ranged.length) warnings.push(redated
+        ? `${redated} of ${ranged.length} sales took their issue day from the team's sheet; the report gave only a range.`
+        : `The report gives only a range: ${ranged.length} sales are dated its first day until the BSP invoice names theirs.`);
+
       const reqWarnings = filledFromAirtable.size
         ? [`${filledFromAirtable.size} ticket(s) took their request from the team's Airtable.`] : [];
 

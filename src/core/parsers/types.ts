@@ -28,6 +28,14 @@ export interface ParsedRow {
    *  Distinct from source, which identifies the vendor and drives wallet
    *  matching — a channel must never change which wallet a row belongs to. */
   channel?:        string;
+  /** How it was paid, from BSP's FP column: 'CA' cash - remitted to IATA,
+   *  it uses the Remittance Holding Capacity - or 'CC' the company's card,
+   *  which IATA never collects (it still costs the fare). Unset: not stated. */
+  fop?: string;
+  /** The report gave no day of its own for this row, only a range (a TJQ
+   *  pulled for several days): the date is the range's first day, and the
+   *  import may take the team sheet's issue day inside the range instead. */
+  dateRange?:      { from: string; to: string };
   /** The vendor's own document-type code, kept verbatim even when it maps to
    *  no known status, so an unrecognised type stays visible rather than lost. */
   rawType?:        string;

@@ -86,12 +86,19 @@ export function undatedSkipped(
  * (IATA_SETTLED_PORTALS, 30 Nov 2026). A source literally named
  * 'WEBSALES-EDIS' is still nobody's.
  */
+/**
+ * Paid on the company's card (BSP form of payment CC): the vendor never
+ * collects it, so it draws on no wallet - IATA's Remittance Holding Capacity
+ * counts cash alone. It still costs its fare on its request.
+ */
+export const paidByCard = (t: { fop?: string }) => (t.fop || '').toUpperCase() === 'CC';
+
 export function calcVendorBalance(
   vendor: VendorBalance,
-  tickets: { source: string; amount: number; status?: string; date?: string }[],
+  tickets: { source: string; amount: number; status?: string; date?: string; fop?: string }[],
   topUps: BalanceTopUp[],
 ): number {
-  const linked = tickets.filter(t => vendorMatchesSource(vendor.vendorName, t.source));
+  const linked = tickets.filter(t => vendorMatchesSource(vendor.vendorName, t.source) && !paidByCard(t));
   const issued = linked
     .filter(t => (t.status || '').toUpperCase() !== 'FUND')
     .filter(t => drawsOnWallet(vendor, t.date))

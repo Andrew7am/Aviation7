@@ -66,6 +66,23 @@ export class AirtableService {
       net_cost: r.net_cost == null ? null : Number(r.net_cost) }));
   }
 
+  /** The day the team issued each of these ticket numbers, from their sheet:
+   *  a few dozen rows, the numbers of one sales report. */
+  async issuedDays(serials: string[]): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    for (let i = 0; i < serials.length; i += 100) {
+      const { data, error } = await supabase.from('airtable_tickets')
+        .select('serials, issued_at, status')
+        .eq('deleted', false).overlaps('serials', serials.slice(i, i + 100));
+      if (error) throw new Error(error.message);
+      for (const r of data ?? []) {
+        if (!r.issued_at || /refund|cancel|void/i.test(r.status || '')) continue;
+        for (const s of r.serials ?? []) if (!out.has(s)) out.set(s, String(r.issued_at).slice(0, 10));
+      }
+    }
+    return out;
+  }
+
   /** One airline's IATA rows issued since a moment - a week's worth, a few
    *  dozen rows, for the weekly sales limit. */
   async iataRowsSince(airline: string, since: string): Promise<{ serials: string[]; status: string | null; portal: string | null; airline: string | null; net_cost: number | null; issued_at: string | null }[]> {
