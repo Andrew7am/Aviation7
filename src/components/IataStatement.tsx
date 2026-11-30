@@ -4,6 +4,7 @@ import { PageHeader } from './ui/PageHeader';
 import type { Ticket, VendorBalance, BalanceTopUp } from '../types';
 import { iataStatement, type IataLine } from '../core/helpers/iataStatement';
 import { calcVendorBalance } from '../core/helpers/walletMath';
+import { walletReference } from '../core/config/appSettings';
 import { airlineName } from '../core/config/airlines';
 import { searchSerial } from '../core/helpers/ticketIdentity';
 
@@ -51,6 +52,11 @@ export const IataStatement: React.FC<{
     return [...m.entries()].sort((a, b) => b[1].cr - a[1].cr);
   }, [st]);
 
+  /* BSP's own figure, as its Cash transactions screen shows it today: kept in
+     this browser only, to set our balance beside it. */
+  const [bsp, setBsp] = useState(() => { try { return localStorage.getItem(`iataRhc|${today()}`) || ''; } catch { return ''; } });
+  const saveBsp = (v: string) => { setBsp(v); try { localStorage.setItem(`iataRhc|${today()}`, v); } catch { /* private window */ } };
+
   if (!wallet) return (
     <div className="p-4 sm:p-6">
       <PageHeader icon={<ScrollText />} title="IATA Statement" />
@@ -82,6 +88,14 @@ export const IataStatement: React.FC<{
     XLSX.writeFile(wb, `IATA_statement_${st.from}_to_${st.to || today()}.xlsx`);
   };
 
+  const rhc = walletReference(wallet.vendorName, Number(wallet.initialBalance) || 0);
+  const consumed = Math.round((rhc - walletBalance) * 100) / 100;
+  const share = rhc > 0 ? Math.min(100, Math.max(0, (consumed / rhc) * 100)) : 0;
+  const lastPaid = topUps.filter(p => p.vendorId === wallet.id).map(p => (p.date || '').slice(0, 10)).sort().pop() || '';
+  const lastDoc = (st?.lines ?? []).filter(l => l.kind === 'TICKET').map(l => l.date).sort().pop() || '';
+  const bspNum = Number(String(bsp).replace(/[^0-9.\-]/g, ''));
+  const gap = bsp.trim() && Number.isFinite(bspNum) ? Math.round((walletBalance - bspNum) * 100) / 100 : null;
+
   const tile = (label: string, value: number, tone = 'text-slate-800', hint?: string) => (
     <div className="bg-white border border-slate-200 rounded-lg px-3 py-2">
       <div className="text-micro font-bold uppercase text-slate-400">{label}</div>
@@ -94,6 +108,39 @@ export const IataStatement: React.FC<{
     <div className="p-4 sm:p-6 space-y-3 h-full overflow-auto">
       <PageHeader icon={<ScrollText />} title="IATA Statement"
         subtitle="Every IATA document and payment in date order, with the balance after each - IATA BSP and the portals paid through IATA (Turkish Airlines, Riyadh Air, Emirates). Built from the ledger; the closing is Vendor Credit's IATA balance." />
+
+      <div className="bg-white border border-slate-200 rounded-lg p-4 max-w-3xl">
+        <div className="text-sm font-semibold text-slate-800">Cash transactions in BSP <span className="font-normal text-slate-400 text-xs">- from our books</span></div>
+        <div className="mt-3 flex flex-wrap justify-between gap-3">
+          <div>
+            <div className="text-xs text-slate-500">Remittance Holding Capacity (RHC) consumed</div>
+            <div className="font-mono font-black text-lg text-slate-800">AED {fmt(consumed)}</div>
+          </div>
+          <div className="text-right">
+            <div className="text-xs text-slate-500">Remaining RHC</div>
+            <div className={`font-mono font-black text-lg ${walletBalance < 0 ? 'text-red-600' : 'text-slate-800'}`}>AED {fmt(walletBalance)}</div>
+          </div>
+        </div>
+        <div className="mt-2 h-2 rounded-full bg-slate-100 overflow-hidden" role="progressbar" aria-valuenow={Math.round(share)} aria-valuemin={0} aria-valuemax={100}>
+          <div className={`h-full ${share > 80 ? 'bg-red-500' : share > 50 ? 'bg-amber-500' : 'bg-blue-600'}`} style={{ width: `${share}%` }} />
+        </div>
+        <div className="mt-1 flex justify-between text-xs text-slate-500">
+          <span>{share.toFixed(0)}% of AED {fmt(rhc)} total RHC</span>
+          <span>Last payment {lastPaid || 'none recorded'} · last document {lastDoc || '-'}</span>
+        </div>
+        <div className="mt-3 pt-3 border-t border-slate-100 flex flex-wrap items-center gap-2 text-xs">
+          <label htmlFor="bspRhc" className="text-slate-600">Remaining RHC on BSP today</label>
+          <input id="bspRhc" value={bsp} onChange={e => saveBsp(e.target.value)} inputMode="decimal" placeholder="725,259.80"
+            className="px-2 py-1 w-36 font-mono border border-slate-200 rounded bg-white" />
+          {gap !== null && (Math.abs(gap) < 0.01
+            ? <span className="font-bold text-emerald-700">Matches BSP.</span>
+            : <span className={`font-bold ${gap < 0 ? 'text-red-700' : 'text-amber-700'}`}>
+                Ours is {fmt(Math.abs(gap))} {gap < 0 ? 'below' : 'above'} BSP's: {gap < 0
+                  ? 'our books charge more than BSP has (a document BSP has not, or one BSP already settled earlier).'
+                  : 'BSP charges more than our books hold - documents since our last import, or an ADM/fee not in yet.'}
+              </span>)}
+        </div>
+      </div>
 
       <div className="grid grid-cols-2 md:grid-cols-5 gap-2">
         {tile('Opening', st.opening, 'text-slate-800', st.from)}

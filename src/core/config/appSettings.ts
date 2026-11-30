@@ -106,8 +106,11 @@ export function applyAppSettings(rows: { key: string; value: unknown }[]): Loade
 }
 
 /** What a vendor's balance is measured against for Low: its normal limit
- *  (Ibtekar 20,000 SAR, the user, 22 Nov 2026), else its opening balance. */
-const DEFAULT_LIMITS: Record<string, number> = { ibtekar: 20000 };
+ *  (Ibtekar 20,000 SAR, the user, 22 Nov 2026), else its opening balance.
+ *  IATA: the Remittance Holding Capacity BSP gives the agency, AED 740,000
+ *  (BSP's Cash transactions screen, 30 Nov 2026) - the balance is what is
+ *  left of it, as BSP shows "Remaining RHC". */
+const DEFAULT_LIMITS: Record<string, number> = { ibtekar: 20000, iata: 740000 };
 export function walletReference(name: string, initialBalance: number): number {
   const n = (name || '').trim().toLowerCase();
   // A wallet and its vendor's setting are named alike, not always the same:
