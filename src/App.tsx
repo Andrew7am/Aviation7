@@ -32,6 +32,7 @@ const Companies       = React.lazy(() => import('./components/Companies').then(m
 const PendingReview   = React.lazy(() => import('./components/PendingReview').then(m => ({ default: m.PendingReview })));
 const VendorBalances  = React.lazy(() => import('./components/VendorBalances').then(m => ({ default: m.VendorBalances })));
 const VendorStatements = React.lazy(() => import('./components/VendorStatements').then(m => ({ default: m.VendorStatements })));
+const IataStatement = React.lazy(() => import('./components/IataStatement').then(m => ({ default: m.IataStatement })));
 const Reports         = React.lazy(() => import('./components/Reports').then(m => ({ default: m.Reports })));
 const TaxInvoices     = React.lazy(() => import('./components/TaxInvoices').then(m => ({ default: m.TaxInvoices })));
 const AviationProfit  = React.lazy(() => import('./components/AviationProfit').then(m => ({ default: m.AviationProfit })));
@@ -97,7 +98,7 @@ import { RequestAlertBanner, type RequestAlert } from './components/RequestAlert
 import { ImportService, ImportRecord } from './services/ImportService';
 import {
   LayoutDashboard, List, AlertTriangle, Upload, Wallet, BarChart2, History,
-  ShieldCheck, Circle, Settings as SettingsIcon, FileText, FolderOpen, FileSearch, ClipboardCheck, Receipt, Ban, FileWarning, Table2, Building2 } from 'lucide-react';
+  ShieldCheck, Circle, Settings as SettingsIcon, FileText, FolderOpen, FileSearch, ClipboardCheck, Receipt, Ban, FileWarning, Table2, Building2, ScrollText } from 'lucide-react';
 import type { User } from '@supabase/supabase-js';
 
 const LOW_PCT = 0.2;
@@ -756,6 +757,7 @@ function MainApp({ user }: { user: User }) {
     { id: 'history', group: 'Imports & checks',   label: 'Import History',  icon: <History className="w-4 h-4" />, badge: importHistory.length || undefined },
     { id: 'vendors', group: 'Suppliers',   label: 'Vendor Credit',   icon: <Wallet className="w-4 h-4" />, badge: lowVendorCount || undefined, badgeColor: 'amber' },
     { id: 'statements', group: 'Suppliers', label: 'Vendor Statements', icon: <FileText className="w-4 h-4" />, badge: statementGapCount || undefined, badgeColor: 'red' },
+    { id: 'iatastatement', group: 'Suppliers', label: 'IATA Statement', icon: <ScrollText className="w-4 h-4" /> },
     { id: 'taxinvoices', group: 'Suppliers', label: 'Tax Invoices', icon: <Receipt className="w-4 h-4" />, badge: noTaxInvoiceCount || undefined, badgeColor: 'red' },
     { id: 'voids', group: 'Suppliers',     label: 'Voids',           icon: <Ban className="w-4 h-4" />, badge: voids.length || undefined, badgeColor: 'slate' },
     { id: 'adms', group: 'Suppliers',      label: 'ADMs',            icon: <FileWarning className="w-4 h-4" />, badge: admCount || undefined, badgeColor: 'red' },
@@ -865,6 +867,7 @@ function MainApp({ user }: { user: User }) {
           onReprice={handleRepriceFromStatement} onFillInvoiceNos={handleFillInvoiceNos}
           onConfirmFromStatement={handleConfirmFromStatement} onVoidDropped={handleVoidDropped} />
       )}
+      {view === 'iatastatement' && <IataStatement tickets={tickets} wallets={vendorBalancesLive} topUps={topUps} />}
       {view === 'profit' && <AviationProfit tickets={tickets} voidedNos={voidNos} />}
       {view === 'taxinvoices' && (
         <TaxInvoices tickets={tickets} invoices={taxInvoices}

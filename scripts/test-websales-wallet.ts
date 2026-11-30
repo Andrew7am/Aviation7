@@ -1,9 +1,11 @@
 /**
- * Guards the business rule that WEBSALES-EDIS settles separately from BSP and
- * must NOT be drawn against the IATA wallet.
+ * A source literally named 'WEBSALES-EDIS' belongs to no wallet.
  *
- * On the sample invoice that channel is 34,536.50 AED. If it ever attached to
- * the IATA vendor, that amount would silently move the balance.
+ * The rule this guarded - web sales settle apart from BSP - was overturned on
+ * 30 Nov 2026: the Turkish Airlines web sales (source 'Turkish Airlines',
+ * channel WEBSALES-EDIS), Riyadh Air and Emirates are paid through IATA and
+ * the IATA wallet draws on them (IATA_SETTLED_PORTALS; test-iata-statement).
+ * What stays true is that the channel name alone moves nothing.
  *
  * Run: npx tsx scripts/test-websales-wallet.ts
  */

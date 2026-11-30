@@ -80,13 +80,11 @@ export function undatedSkipped(
 /**
  * Recalculate a vendor balance from the ledger.
  *
- * Note what this does NOT do: it never looks at the settlement channel.
- * Matching is on `source` alone, and WEBSALES-EDIS rows carry source
- * 'IATA BSP' with the channel in its own column. So if an IATA wallet is ever
- * created, WEBSALES-EDIS would be drawn against it alongside BSP — and the two
- * settle separately in reality, so such a wallet would need a channel filter
- * here before it could be trusted. No IATA wallet exists today, which is why
- * the question has not had to be answered yet.
+ * Matching is on `source` alone, never the settlement channel. The IATA
+ * wallet takes IATA BSP and the portals paid through it - Turkish Airlines
+ * (web sales, EDIS), Riyadh Air, Emirates - whatever their channel says
+ * (IATA_SETTLED_PORTALS, 30 Nov 2026). A source literally named
+ * 'WEBSALES-EDIS' is still nobody's.
  */
 export function calcVendorBalance(
   vendor: VendorBalance,

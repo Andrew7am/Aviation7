@@ -3,6 +3,7 @@ import { orderWallets, localToday, isPaymentDay } from '../core/helpers/walletOr
 import { TopUpDate } from './TopUpDate';
 import { WalletReorder } from './WalletReorder';
 import { walletReference } from '../core/config/appSettings';
+import { vendorMatchesSource } from '../core/helpers/walletMath';
 import { StatusBadge, badgeClass, ticketStatus } from './ui/StatusBadge';
 import { PageHeader, PageTitle } from './ui/PageHeader';
 import { VendorBalance, BalanceTopUp, Ticket } from '../types';
@@ -29,27 +30,9 @@ interface VendorBalancesProps {
   canEdit?: boolean;
 }
 
-// Known aliases for edge cases (spaces, abbreviations, etc.)
-const VENDOR_ALIASES: Record<string, string[]> = {
-  'flyadeal':   ['flyadeal ksa', 'flyadeal dxb', 'flyadeal'],
-  'airarabia':  ['airarabia', 'air arabia'],
-  'gold medal': ['gold medal', 'goldmedal'],
-};
-
-/**
- * Dynamic vendor↔ticket matching:
- * 1. Check alias table first (handles known edge cases)
- * 2. Fallback: source includes vendor name OR vendor name includes source
- * → Any custom vendor will auto-match tickets whose source contains that name
- */
-function vendorTicketMatcher(vendorName: string, ticketSource: string): boolean {
-  const vn = vendorName.toLowerCase().trim();
-  const src = ticketSource.toLowerCase().trim();
-  if (!vn || !src) return false;
-  const aliases = VENDOR_ALIASES[vn];
-  if (aliases) return aliases.some(a => src.includes(a));
-  return src.includes(vn) || vn.includes(src);
-}
+/* The wallet's own matching (walletMath): a wallet's list shows exactly the
+   tickets its balance counts - IATA's includes the portals paid through it. */
+const vendorTicketMatcher = vendorMatchesSource;
 
 const PRESET_VENDORS = [
   'IATA', 'Flynas', 'FlyAdeal KSA', 'FlyAdeal DXB',
