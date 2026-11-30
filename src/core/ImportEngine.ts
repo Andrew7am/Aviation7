@@ -438,6 +438,20 @@ export function detectDuplicatesAgainstExisting(
 }
 
 /**
+ * A request the import took from the team's Airtable (not from the file)
+ * fills a gap only: on a ticket already filed, the held request stays and
+ * the change is the bell's to raise. In place, on `updates`.
+ */
+export function keepHeldRequests(updates: Ticket[], fromAirtable: Set<string>): void {
+  for (const u of updates) {
+    const was = (u.changes ?? []).find(c => c.field === 'Req num');
+    if (!was?.from || !fromAirtable.has(u.ticketNo)) continue;
+    u.reqNum = was.from;
+    u.changes = (u.changes ?? []).filter(c => c !== was);
+  }
+}
+
+/**
  * Fold a saved import into the list already on screen.
  *
  * Each group is applied EXACTLY as TicketService.saveImport() writes it, so

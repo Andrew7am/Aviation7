@@ -118,6 +118,7 @@ const ZATCA_DOC = /^\d{4}$/;
  */
 export { reqTokensOf } from '../core/helpers/reqTokens';
 import { reqTokensOf } from '../core/helpers/reqTokens';
+import { PaidBy } from './ui/PaidBy';
 
 export function vendorRef(t: { vendorReference?: string }): string {
   const v = (t.vendorReference ?? '').trim();
@@ -906,6 +907,7 @@ ${left} of another office ${left === 1 ? 'is' : 'are'} left as ${left === 1 ? 'i
       pnr:    filtered.some(t => !!t.pnr),
       pax:    filtered.some(t => !!t.passengerName),
       comm:   filtered.some(t => !!t.commission),
+      fop:    filtered.some(t => !!t.fop),
       cabin:  filtered.some(t => !!t.cabinClass || !!t.cabinRaw),
       office: filtered.some(t => !!classifyOffice(t.reqNum)),
       // Only worth a column when something in the sheet actually carries one.
@@ -928,6 +930,7 @@ ${left} of another office ${left === 1 ? 'is' : 'are'} left as ${left === 1 ? 'i
       // the duplicate, not the column itself.
       { key: 'Source', get: (t: Ticket) => t.source || 'UNKNOWN', w: 15 },
       { key: 'Status',      get: statusOf,          w: 9 },
+      ...(has.fop   ? [{ key: 'Paid by',     get: (t: Ticket) => (t.fop === 'CC' ? 'Card' : t.fop === 'CA' ? 'Cash' : t.fop || ''), w: 8 }] : []),
       ...(has.route ? [{ key: 'Route',       get: (t: Ticket) => t.route || '',  w: 18 }] : []),
       ...(has.route ? [{ key: 'Travel',      get: (t: Ticket) => travelText(t.route), w: 13 }] : []),
       ...(has.cabin ? [{ key: 'Cabin',       get: (t: Ticket) => cabinText(t), w: 15 }] : []),
@@ -1940,6 +1943,7 @@ ${left} of another office ${left === 1 ? 'is' : 'are'} left as ${left === 1 ? 'i
               <div className="text-[12px] text-slate-700 mt-1 truncate">{ticket.passengerName || '—'}</div>
               <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mt-1 text-xs text-slate-500">
                 <span className={`px-1.5 py-0.5 rounded text-mini font-bold ${getSourceColor(ticket.source || '')}`}>{ticket.source}</span>
+                <PaidBy fop={ticket.fop} />
                 <span className="font-mono">{ticket.date || 'no date'}</span>
                 {ticket.route && <span className="font-mono">{ticket.route}</span>}
                 {ticket.pnr && <span className="font-mono">{ticket.pnr}</span>}
@@ -2152,6 +2156,7 @@ ${left} of another office ${left === 1 ? 'is' : 'are'} left as ${left === 1 ? 'i
                       ? <StatusBadge tone={ticketStatus(statusOf(ticket))[0]}>{ticketStatus(statusOf(ticket))[1]}</StatusBadge>
                       : <span className="text-slate-400">—</span>
                     }
+                    <PaidBy fop={ticket.fop} className="ml-1" />
                   </td>
                   {/* Only a missing date opens an editor. One already
                       recorded is plain text, exactly as it has always been. */}

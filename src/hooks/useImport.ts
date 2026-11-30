@@ -4,7 +4,7 @@ import Papa from 'papaparse';
 import { Ticket } from '../types';
 import { runParser } from '../core/parsers';
 import type { ExchangeEdge } from '../core/parsers/types';
-import { detectDuplicates, detectDuplicatesAgainstExisting, classifyAgainstExisting, ClassifiedRow, readFileAsText } from '../core/ImportEngine';
+import { keepHeldRequests, detectDuplicates, detectDuplicatesAgainstExisting, classifyAgainstExisting, ClassifiedRow, readFileAsText } from '../core/ImportEngine';
 import { SupportedCurrency } from '../core/helpers/resolveCurrency';
 import { sourceToCurrency } from '../core/helpers/sourceCurrency';
 import { isVoidRow } from '../core/helpers/normalizeStatus';
@@ -231,6 +231,11 @@ export function useImport(userId: string) {
       const existingFromDB = await svc.fetchByTicketNos(batchTicketNos);
 
       const dup = detectDuplicatesAgainstExisting(realTkts, existingFromDB);
+      /* A request taken from the team's Airtable only fills a gap. On a ticket
+         we already file somewhere it is the team's opinion, and a change of it
+         is the bell's to raise, never an import's to apply (30 Nov 2026: a
+         TJQ put 28 tickets back from UAEVP858 to UAEVP771 that way). */
+      keepHeldRequests(dup.updates, filledFromAirtable);
       const { updates, duplicates, settlements } = dup;
       /* A reissue at no charge goes in under the ticket it replaces - its
          request, PNR and passenger - looked up in the books, or earlier in

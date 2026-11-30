@@ -17,6 +17,7 @@ import { LearnedProfile, bestHeaderRowForAI } from '../core/ai/learnedProfile';
 import { Upload, AlertTriangle, CheckCircle2, Info, Gauge, Sparkles } from 'lucide-react';
 import { AIProfileService } from '../services/AIProfileService';
 import { parseGrid } from '../core/helpers/parseGrid';
+import { PaidBy } from './ui/PaidBy';
 
 const aiProfileSvc = new AIProfileService();
 
@@ -407,7 +408,8 @@ export const ImportData: React.FC<ImportDataProps> = ({
                         )}
                       </td>
                       <td className="px-3 py-2"><span className="px-1.5 py-0.5 rounded text-micro font-sans font-bold uppercase bg-slate-100 text-slate-700">{t.source || '—'}</span></td>
-                      <td className="px-3 py-2">{t.status ? <span className={`px-1.5 py-0.5 rounded text-micro font-bold ${STATUS_COLORS[t.status] ?? 'bg-slate-100 text-slate-500'}`}>{t.status}</span> : <span className="text-slate-400">—</span>}</td>
+                      <td className="px-3 py-2 whitespace-nowrap">{t.status ? <span className={`px-1.5 py-0.5 rounded text-micro font-bold ${STATUS_COLORS[t.status] ?? 'bg-slate-100 text-slate-500'}`}>{t.status}</span> : <span className="text-slate-400">—</span>}
+                        <PaidBy fop={t.fop} className="ml-1" /></td>
                       <td className="px-3 py-2 text-slate-500 whitespace-nowrap">{t.date}</td>
                       <td className="px-3 py-2 text-slate-400 text-mini max-w-[80px] truncate">{t.route || '—'}</td>
                       {/* Fare | Commission | Balance Payable, always all three.

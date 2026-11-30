@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { ScrollText, Download, Search, AlertTriangle } from 'lucide-react';
 import { PageHeader } from './ui/PageHeader';
+import { PaidBy } from './ui/PaidBy';
 import type { Ticket, VendorBalance, BalanceTopUp } from '../types';
 import { iataStatement, type IataLine } from '../core/helpers/iataStatement';
 import { calcVendorBalance } from '../core/helpers/walletMath';
@@ -229,7 +230,7 @@ export const IataStatement: React.FC<{
                 <td className="px-3 py-1.5 font-sans whitespace-nowrap">
                   <span className={l.kind === 'PAYMENT' ? 'font-bold text-emerald-700' : l.vendor === 'IATA BSP' ? 'text-slate-500' : 'font-bold text-purple-700'}>{l.vendor}</span>
                   {l.status && l.status !== 'ISSUE' && l.kind === 'TICKET' && <span className="ml-1 text-micro text-slate-400">{l.status}</span>}
-                  {l.card && <span className="ml-1 px-1 rounded text-micro font-bold bg-amber-100 text-amber-800" title="Paid on the company's card: IATA collects none of it">CARD</span>}
+                  {l.kind === 'TICKET' && <PaidBy fop={l.fop} className="ml-1" />}
                 </td>
                 <td className="px-3 py-1.5 text-purple-700 whitespace-nowrap">{l.reqNum}</td>
                 <td className="px-3 py-1.5 font-sans text-slate-500 whitespace-nowrap">{l.airlineCode}{airlineName(l.airlineCode) ? ` ${airlineName(l.airlineCode)}` : ''}</td>

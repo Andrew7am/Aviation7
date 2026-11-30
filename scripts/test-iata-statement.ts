@@ -8,7 +8,7 @@ import { iataStatement } from '../src/core/helpers/iataStatement';
 import { calcVendorBalance, vendorMatchesSource } from '../src/core/helpers/walletMath';
 import type { Ticket, VendorBalance, BalanceTopUp } from '../src/types';
 import { IATAParser, fopOf } from '../src/core/parsers/IATAParser';
-import { detectDuplicatesAgainstExisting, mergeImported } from '../src/core/ImportEngine';
+import { detectDuplicatesAgainstExisting, mergeImported, keepHeldRequests } from '../src/core/ImportEngine';
 
 let pass = 0, fail = 0;
 const check = (name: string, got: unknown, want: unknown) => {
@@ -110,6 +110,20 @@ console.log('\nA sales report uploaded again teaches held tickets how they were 
   check('the list on screen learns it, keeping the request', [merged[0].fop, merged[0].reqNum], ['CC', 'KSAML2989']);
   const same = detectDuplicatesAgainstExisting([{ ...again, fop: 'CC' }], [{ ...held, fop: 'CC' }]);
   check('known already: a duplicate', [same.updates.length, same.duplicates.length], [0, 1]);
+}
+
+console.log("\nA request from the team's Airtable never replaces one we hold");
+{
+  const held = tk({ ticketNo: '5513853702', amount: 1930, totalDoc: 1930, reqNum: 'UAEVP858' });
+  const incoming = { ...held, id: 'n2', reqNum: 'UAEVP771', fop: 'CA' } as Ticket;
+  const d = detectDuplicatesAgainstExisting([incoming], [held]);
+  keepHeldRequests(d.updates, new Set(['5513853702']));
+  check('still an update (it learns CA)', d.updates.length, 1);
+  check('keeps UAEVP858', d.updates[0].reqNum, 'UAEVP858');
+  check('no request change listed', (d.updates[0].changes ?? []).map(c => c.field), ['Paid by']);
+  const d2 = detectDuplicatesAgainstExisting([incoming], [held]);
+  keepHeldRequests(d2.updates, new Set());
+  check('a request the file itself states still moves it', d2.updates[0].reqNum, 'UAEVP771');
 }
 
 console.log(`\n${pass} passed, ${fail} failed`);
