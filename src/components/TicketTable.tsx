@@ -97,6 +97,15 @@ type EditableField = 'reqNum' | 'passengerName' | 'amount' | 'pnr' | 'route' | '
 const VENDOR_DOC = /^(INV|RFD|RV|DMA|DN)-?\d[\d-]*(_[A-Z])?$/i;
 
 /**
+ * An airline's ADM passed on by a supplier, filed by the memo's own number:
+ * "ADM 6015705384". NSA's statement names neither the memo nor the ticket, so
+ * these rows sit under a NOREF placeholder and the memo number is the only
+ * thing anyone holding the ADM can search by. One memo over several tickets
+ * names them after it: "ADM 6015705384 (157-5066192122 / 5066192123)".
+ */
+const ADM_DOC = /^ADM[-\s]?\d{9,10}(\s+\(.+\))?$/i;
+
+/**
  * Ibtekar's ZATCA e-invoices carry no prefix at all: the document's own number
  * field reads "Invoice NO 1559", and its footer "InvoNO: 1559". Four bare
  * digits, which is narrow enough not to catch a PNR — those are five or six
@@ -122,7 +131,7 @@ import { PaidBy } from './ui/PaidBy';
 
 export function vendorRef(t: { vendorReference?: string }): string {
   const v = (t.vendorReference ?? '').trim();
-  return VENDOR_DOC.test(v) || ZATCA_DOC.test(v) ? v : '';
+  return VENDOR_DOC.test(v) || ZATCA_DOC.test(v) || ADM_DOC.test(v) ? v : '';
 }
 
 /**
