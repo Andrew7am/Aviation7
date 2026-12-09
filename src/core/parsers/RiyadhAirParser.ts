@@ -57,6 +57,8 @@ const RE = {
   date:     /^\d{1,2}-[A-Za-z]{3}-\d{4}$/,
   passenger: /^[A-Z][A-Z0-9 .'\-]*\/[A-Z][A-Z0-9 .'\-]*$/i,
   money:    /^-?\d+(?:\.\d+)?$/,
+  /** Coupon statuses, one per flight: "OPEN/OPEN" reads as GIVEN/FAMILY too. */
+  coupons:  /^(?:OPEN|USED|FLOWN|LIFTED|CHECKED[ _-]?IN|BOARDED|REFUNDED|EXCHANGED|VOID(?:ED)?|CLOSED|PRINTED|SUSPENDED|AIRPORT[ _-]?CONTROL)(?:\/(?:OPEN|USED|FLOWN|LIFTED|CHECKED[ _-]?IN|BOARDED|REFUNDED|EXCHANGED|VOID(?:ED)?|CLOSED|PRINTED|SUSPENDED|AIRPORT[ _-]?CONTROL))*$/i,
   /** Flight designator(s), e.g. "RX401" or "RX401/RX402". */
   flight:   /^[A-Z]{2}\d{1,4}(?:\/[A-Z]{2}\d{1,4})*$/i,
 };
@@ -130,8 +132,26 @@ export const RiyadhAirParser: VendorParser = {
   parse: (allRows, _headers, defaultCurrency): ParserResult => {
     /* The title and header rows, when the file has them, are not data: the
        columns are found by the shape of the values under them. */
-    const headerRow = allRows.find(isDsrHeader);
-    const rows = headerRow ? allRows.slice(allRows.indexOf(headerRow) + 1) : allRows;
+    const found = allRows.find(isDsrHeader);
+    let headerRow = found;
+    let rows = found ? allRows.slice(allRows.indexOf(found) + 1) : allRows;
+    /* Four of its header cells hold a line break ("Time Of Issue" over
+       "(HH:MM:SS - 24 hr format)"). Copied without quotes, as the 9 Dec 2026
+       paste was, each break ends the header row there and the rest arrives
+       as rows of their own, with nothing in them a transaction. Put it back:
+       every piece's first cell finishes the cell the line broke in. Until
+       then the money columns were read off those pieces and nothing was
+       imported. */
+    if (headerRow) {
+      let h = headerRow.slice();
+      while (rows.length && !rows[0].some(c => TXN_TYPES.has((c || '').toString().trim().toUpperCase()))
+             && !rows[0].some(c => RE.ticket.test((c || '').toString().trim()))) {
+        const piece = rows[0];
+        h = [...h.slice(0, -1), `${h[h.length - 1] ?? ''} ${piece[0] ?? ''}`.trim(), ...piece.slice(1)];
+        rows = rows.slice(1);
+      }
+      headerRow = h;
+    }
     const named = (name: string) => headerRow ? headerRow.findIndex(c => key(c) === name) : -1;
     const errors: string[] = [];
     const warnings: string[] = [];
@@ -150,7 +170,11 @@ export const RiyadhAirParser: VendorParser = {
     const cPnr      = findCol(rows, v => RE.pnr.test(v));
     const cRoute    = findCol(rows, v => RE.route.test(v));
     const cDate     = findCol(rows, v => RE.date.test(v));
-    const cPax      = findCol(rows, v => RE.passenger.test(v));
+    /* "RX243/RX244" (a return's two flights) and "OPEN/OPEN" (its coupons)
+       read as GIVEN/FAMILY too and sit left of the name: on a one-row report
+       they tie with it and took it, on the 9 Dec 2026 paste and its file. */
+    const cPax      = named('passengername') !== -1 ? named('passengername')
+                    : findCol(rows, v => RE.passenger.test(v) && !RE.flight.test(v) && !RE.coupons.test(v));
     const cPay      = findCol(rows, v => /^(PAID|UNPAID)$/i.test(v));
 
     // Money columns are indistinguishable by shape, so take them at the
