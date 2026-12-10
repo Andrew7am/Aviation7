@@ -401,6 +401,83 @@ const Kpi: React.FC<{
   );
 };
 
+/**
+ * How far each vendor's tickets reach, beside the figures they make up.
+ *
+ * The figures are only what has been imported, so a period whose reports have
+ * not come in yet reads low with nothing to say why: December 2026 showed no
+ * SAR at all while Ibtekar's and RTS's last tickets were 27 Nov and NSA's 27
+ * Oct. Each vendor active in the last 90 days is listed with its last ticket
+ * and when it was last imported (Riyadh time); one whose last ticket is over
+ * a week old is marked, so a short month can be read as "not imported yet".
+ */
+const DAY = 864e5;
+const riyadhTime = (iso?: string) => {
+  if (!iso) return '—';
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? '—'
+    : d.toLocaleString('en-GB', { timeZone: 'Asia/Riyadh', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', hour12: false });
+};
+const dayLabel = (ymd: string) => {
+  const d = new Date(`${ymd}T00:00:00Z`);
+  return Number.isNaN(d.getTime()) ? ymd : d.toLocaleDateString('en-GB', { timeZone: 'UTC', day: 'numeric', month: 'short', year: 'numeric' });
+};
+export function vendorFreshness(tickets: Ticket[], now = Date.now()) {
+  const by = new Map<string, { source: string; lastDate: string; lastImport: string }>();
+  for (const t of tickets) {
+    if ((t.status || '').toUpperCase() === 'FUND' || !t.source || !/^\d{4}-\d{2}-\d{2}/.test(t.date || '')) continue;
+    const r = by.get(t.source) ?? { source: t.source, lastDate: '', lastImport: '' };
+    if (t.date > r.lastDate) r.lastDate = t.date.slice(0, 10);
+    if ((t.importTime || '') > r.lastImport) r.lastImport = t.importTime || '';
+    by.set(t.source, r);
+  }
+  const today = new Date(now).toISOString().slice(0, 10);
+  return [...by.values()]
+    .map(r => ({ ...r, daysBehind: Math.max(0, Math.round((Date.parse(today) - Date.parse(r.lastDate)) / DAY)) }))
+    .filter(r => r.daysBehind <= 90)
+    .sort((a, b) => a.daysBehind - b.daysBehind || a.source.localeCompare(b.source));
+}
+
+const FreshnessCard: React.FC<{ tickets: Ticket[] }> = ({ tickets }) => {
+  const rows = useMemo(() => vendorFreshness(tickets), [tickets]);
+  if (!rows.length) return null;
+  const behind = rows.filter(r => r.daysBehind > 7).length;
+  return (
+    <div className="bg-white border border-slate-200 rounded-lg shadow-sm overflow-hidden">
+      <div className="px-4 py-2.5 border-b border-slate-100 flex flex-wrap items-baseline gap-x-3 gap-y-0.5">
+        <span className="text-xs font-bold text-slate-700">Last ticket per vendor</span>
+        <span className="text-mini text-slate-400">
+          The figures hold what has been imported.
+          {behind ? ` ${behind} vendor${behind > 1 ? 's' : ''} more than a week behind - recent periods read low until their reports come in.` : ' Every vendor is within a week.'}
+        </span>
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full text-xs">
+          <thead className="bg-slate-50 text-micro font-bold uppercase tracking-wider text-slate-400">
+            <tr>
+              <th className="px-3 py-1.5 text-left">Vendor</th>
+              <th className="px-3 py-1.5 text-left">Last ticket</th>
+              <th className="px-3 py-1.5 text-left">Last imported (Riyadh)</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map(r => (
+              <tr key={r.source} className="border-t border-slate-100">
+                <td className="px-3 py-1.5 font-bold text-slate-700">{r.source}</td>
+                <td className={`px-3 py-1.5 font-mono ${r.daysBehind > 7 ? 'text-amber-700 font-bold' : 'text-slate-600'}`}>
+                  {dayLabel(r.lastDate)}
+                  <span className="font-sans font-normal text-slate-400">{r.daysBehind === 0 ? ' · today' : ` · ${r.daysBehind} day${r.daysBehind > 1 ? 's' : ''} ago`}</span>
+                </td>
+                <td className="px-3 py-1.5 font-mono text-slate-500">{riyadhTime(r.lastImport)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+};
+
 export const Reports: React.FC<ReportsProps> = ({ tickets, vendorBalances, topUps }) => {
   const [tab, setTab] = useState<ReportTab>('summary');
   const [selectedVendor, setSelectedVendor] = useState<string>('ALL');
@@ -786,6 +863,8 @@ export const Reports: React.FC<ReportsProps> = ({ tickets, vendorBalances, topUp
                      ? `${fmt(an.totals.aedIssued)} − ${fmt(Math.abs(an.totals.aedRefunded))} credited`
                      : undefined} />
             </div>
+
+            <FreshnessCard tickets={tickets} />
 
             <div className="grid gap-4 lg:grid-cols-2">
               <ChartCard
