@@ -28,7 +28,7 @@ import { chainIndex, chainOf, isReissue } from '../core/helpers/ticketChain';
 import { CABIN_LABEL, type Cabin } from '../core/helpers/cabinClass';
 import { classifyOffice, OFFICE_LABEL, type Office } from '../core/helpers/reqOffice';
 import { Ban } from 'lucide-react';
-import { airlineName } from '../core/config/airlines';
+import { airlineName, airlineIata } from '../core/config/airlines';
 import { endOfMonth, monthLabel, monthsIn, selectedMonth } from '../core/helpers/period';
 
 interface TicketTableProps {
@@ -95,6 +95,23 @@ type EditableField = 'reqNum' | 'passengerName' | 'amount' | 'pnr' | 'route' | '
  * what keeps a PNR out of a column that claims to hold invoice numbers.
  */
 const VENDOR_DOC = /^(INV|RFD|RV|DMA|DN)-?\d[\d-]*(_[A-Z])?$/i;
+
+/**
+ * The A/L filter: one airline or several, "065 235" or "065, 235, SV". A
+ * ticket shows when any of them is its airline. A number matches the code as
+ * before (part of it, so "06" still finds 065) or as spoken, "65" for 065; two
+ * letters match the carrier's IATA code, "SV" for 065.
+ */
+export function airlineFilterMatches(filter: string, code: string | undefined | null): boolean {
+  const tokens = filter.split(/[\s,;/|+]+/).map(x => x.trim().toUpperCase()).filter(Boolean);
+  if (!tokens.length) return true;
+  const c = (code || '').trim().toUpperCase();
+  if (!c) return false;
+  const iata = airlineIata(c).toUpperCase();
+  return tokens.some(tk => /^\d+$/.test(tk)
+    ? c.includes(tk) || c === tk.padStart(3, '0')
+    : tk === iata || c.includes(tk));
+}
 
 /**
  * An airline's ADM passed on by a supplier, filed by the memo's own number:
@@ -661,7 +678,7 @@ export const TicketTable: React.FC<TicketTableProps> = ({
         const q = ticketMatchKey(filterTicket);
         if (!q || !t.ticketNo.toUpperCase().includes(q)) return false;
       }
-      if (filterAL  && !(t.airlineCode || '').toLowerCase().includes(filterAL.toLowerCase())) return false;
+      if (filterAL  && !airlineFilterMatches(filterAL, t.airlineCode)) return false;
       if (filterPax && !(t.passengerName || '').toLowerCase().includes(filterPax.toLowerCase())) return false;
       if (filterPNR && !(t.pnr || '').toLowerCase().includes(filterPNR.toLowerCase())) return false;
       if (filterCost && !costMatches(filterCost, [t.amount, t.totalDoc])) return false;
@@ -712,7 +729,7 @@ export const TicketTable: React.FC<TicketTableProps> = ({
         const q = ticketMatchKey(filterTicket);
         if (!q || !t.ticketNo.toUpperCase().includes(q)) return false;
       }
-      if (filterAL  && !(t.airlineCode || '').toLowerCase().includes(filterAL.toLowerCase())) return false;
+      if (filterAL  && !airlineFilterMatches(filterAL, t.airlineCode)) return false;
       if (filterPax && !(t.passengerName || '').toLowerCase().includes(filterPax.toLowerCase())) return false;
       if (filterPNR && !(t.pnr || '').toLowerCase().includes(filterPNR.toLowerCase())) return false;
       if (filterCost && !costMatches(filterCost, [t.amount, t.totalDoc])) return false;
@@ -1790,9 +1807,10 @@ ${left} of another office ${left === 1 ? 'is' : 'are'} left as ${left === 1 ? 'i
           <div className="flex items-center gap-1">
             <span className="text-micro text-blue-400 font-mono uppercase">A/L</span>
             <input
-              type="text" placeholder="e.g. 065"
+              type="text" placeholder="065, 235"
+              title="One airline or several: 065 235, or 065, 235, SV. A ticket shows when it is any of them."
               value={filterAL} onChange={e => setFilterAL(e.target.value)}
-              className="w-20 px-1.5 py-1 text-mini font-mono border border-blue-200 rounded focus:outline-none focus:ring-1 ring-blue-400 bg-white"
+              className="w-28 px-1.5 py-1 text-mini font-mono border border-blue-200 rounded focus:outline-none focus:ring-1 ring-blue-400 bg-white"
             />
           </div>
           <div className="flex items-center gap-1">
