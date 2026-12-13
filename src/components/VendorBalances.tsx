@@ -25,6 +25,9 @@ interface VendorBalancesProps {
   /** The wallets' ids in the order they are listed here. */
   order?: string[];
   onReorder?: (ids: string[]) => Promise<void>;
+  /** Make a wallet read a given balance today. The opening balance moves by
+   *  the difference, so every ticket and top-up stays as it is. */
+  onSetBalance?: (vendor: VendorBalance, target: number, note: string) => Promise<void>;
   /** False for a viewer: the wallets stay readable, the actions that change
    *  them are withheld. The database refuses those writes regardless. */
   canEdit?: boolean;
@@ -39,7 +42,7 @@ const PRESET_VENDORS = [
   'FlyDubai', 'AirArabia', 'RTS', 'Ibtekar', 'Gold Medal', 'NSA', 'Riyadh Air', 'Turkish Airlines', 'Emirates',
 ];
 
-type ModalMode = null | 'add_existing' | 'add_new' | 'topup';
+type ModalMode = null | 'add_existing' | 'add_new' | 'topup' | 'setbalance';
 
 /**
  * When the opening balance starts counting.
@@ -75,7 +78,7 @@ const OpeningDateField: React.FC<{ value: string; onChange: (v: string) => void 
 );
 
 export const VendorBalances: React.FC<VendorBalancesProps> = ({
-  vendorBalances: wallets, topUps, tickets, onSaveVendor, onDeleteVendor, onTopUp, onTopUpDate, order = [], onReorder, canEdit = true,
+  vendorBalances: wallets, topUps, tickets, onSaveVendor, onDeleteVendor, onTopUp, onTopUpDate, order = [], onReorder, onSetBalance, canEdit = true,
 }) => {
   const vendorBalances = orderWallets(wallets, order);
   const [reordering, setReordering] = useState(false);
@@ -106,6 +109,12 @@ export const VendorBalances: React.FC<VendorBalancesProps> = ({
   const [topUpNote, setTopUpNote] = useState('');
   const [topUpDate, setTopUpDate] = useState(localToday);
 
+  // Set-balance modal state
+  const [targetBalance, setTargetBalance] = useState('');
+  const [balanceNote, setBalanceNote] = useState('');
+  const [savingBalance, setSavingBalance] = useState(false);
+  const [balanceErr, setBalanceErr] = useState('');
+
   const fmt = (n: number) =>
     n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
@@ -132,6 +141,9 @@ export const VendorBalances: React.FC<VendorBalancesProps> = ({
     setTopUpAmount('');
     setTopUpNote('');
     setTopUpDate(localToday());
+    setTargetBalance('');
+    setBalanceNote('');
+    setBalanceErr('');
   };
 
   const handleAddPreset = () => {
@@ -181,7 +193,22 @@ export const VendorBalances: React.FC<VendorBalancesProps> = ({
     setModalMode('topup');
   };
 
+  const openSetBalance = (vendorId: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setTopUpVendorId(vendorId);
+    setModalMode('setbalance');
+  };
+
   const topUpVendor = vendorBalances.find(v => v.id === topUpVendorId);
+  const target = Number(targetBalance.replace(/,/g, ''));
+  const targetOk = targetBalance.trim() !== '' && Number.isFinite(target);
+  const handleSetBalance = async () => {
+    if (!topUpVendor || !targetOk || !onSetBalance) return;
+    setSavingBalance(true); setBalanceErr('');
+    try { await onSetBalance(topUpVendor, Math.round(target * 100) / 100, balanceNote.trim()); closeModal(); }
+    catch (e) { setBalanceErr(e instanceof Error ? e.message : String(e)); }
+    finally { setSavingBalance(false); }
+  };
 
   /** Every figure a vendor's row shows - one reading for the table and the
    *  phone's cards, so the two can never disagree. */
@@ -283,6 +310,12 @@ export const VendorBalances: React.FC<VendorBalancesProps> = ({
                     className="flex items-center gap-1.5 px-3 py-1.5 rounded border border-emerald-200 bg-emerald-50 text-emerald-700 text-xs font-bold">
                     <PlusCircle className="w-3.5 h-3.5" /> Add balance
                   </button>
+                  {onSetBalance && (
+                    <button type="button" onClick={e => openSetBalance(vendor.id, e)}
+                      className="flex items-center gap-1.5 px-3 py-1.5 rounded border border-blue-200 bg-blue-50 text-blue-700 text-xs font-bold">
+                      <Edit3 className="w-3.5 h-3.5" /> Set balance
+                    </button>
+                  )}
                   <button type="button" onClick={() => { if (confirm(`Delete ${vendor.vendorName}?`)) onDeleteVendor(vendor.id); }}
                     aria-label={`Delete ${vendor.vendorName}`}
                     className="flex items-center gap-1.5 px-3 py-1.5 rounded border border-slate-200 text-slate-500 text-xs font-bold hover:text-red-600">
@@ -421,6 +454,15 @@ export const VendorBalances: React.FC<VendorBalancesProps> = ({
                           >
                             <PlusCircle className="w-4 h-4" />
                           </button>
+                          {onSetBalance && (
+                            <button
+                              onClick={e => openSetBalance(vendor.id, e)}
+                              className="text-blue-500 hover:text-blue-700 transition-colors"
+                              title="Set balance"
+                            >
+                              <Edit3 className="w-4 h-4" />
+                            </button>
+                          )}
                           <button
                             onClick={() => { if (confirm(`Delete ${vendor.vendorName}?`)) onDeleteVendor(vendor.id); }}
                             className="text-slate-400 hover:text-red-500 transition-colors"
@@ -646,6 +688,62 @@ export const VendorBalances: React.FC<VendorBalancesProps> = ({
                 </div>
               </>
             )}
+
+            {/* ── SET-BALANCE MODAL ── */}
+            {modalMode === 'setbalance' && topUpVendor && (() => {
+              const cur = sourceToCurrency(topUpVendor.vendorName);
+              const diff = targetOk ? Math.round((target - topUpVendor.currentBalance) * 100) / 100 : 0;
+              const newInitial = Math.round((topUpVendor.initialBalance + diff) * 100) / 100;
+              return (
+              <>
+                <div className="flex items-center justify-between px-5 py-4 border-b border-slate-100 bg-blue-50">
+                  <div className="flex items-center space-x-2">
+                    <Edit3 className="w-4 h-4 text-blue-600" />
+                    <h3 className="font-bold text-sm uppercase tracking-wider text-blue-700">
+                      Set Balance — {topUpVendor.vendorName}
+                    </h3>
+                  </div>
+                  <DialogClose onClick={closeModal} />
+                </div>
+                <div className="p-5 space-y-4">
+                  <div className="bg-slate-50 rounded-lg p-3 text-xs font-mono flex justify-between">
+                    <span className="text-slate-500">Current Balance</span>
+                    <span className={`font-bold ${topUpVendor.currentBalance < 0 ? 'text-red-600' : 'text-emerald-600'}`}>
+                      {cur} {fmt(topUpVendor.currentBalance)}
+                    </span>
+                  </div>
+                  <div>
+                    <label className="text-mini font-bold uppercase text-slate-500 block mb-1.5">Balance should be ({cur})</label>
+                    <input type="text" inputMode="decimal" autoFocus value={targetBalance}
+                      onChange={e => setTargetBalance(e.target.value)} placeholder="e.g. 102390 or -5000"
+                      className="w-full bg-slate-50 border border-slate-200 rounded px-3 py-2 text-sm font-mono focus:outline-none focus:ring-2 focus:ring-blue-500/20" />
+                    <p className="text-micro text-slate-400 mt-1 leading-tight">
+                      A minus for money owed to the vendor. Tickets and top-ups are not touched: the opening balance moves by the difference.
+                    </p>
+                  </div>
+                  <div>
+                    <label className="text-mini font-bold uppercase text-slate-500 block mb-1.5">Reason</label>
+                    <input type="text" value={balanceNote} onChange={e => setBalanceNote(e.target.value)}
+                      placeholder="e.g. Balance on RTS's statement, 13 Dec"
+                      className="w-full bg-slate-50 border border-slate-200 rounded px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/20" />
+                  </div>
+                  {targetOk && (
+                    <div className="bg-blue-50 border border-blue-100 rounded-lg p-3 text-xs font-mono space-y-1">
+                      <div className="flex justify-between"><span className="text-slate-500">Change</span>
+                        <span className={diff < 0 ? 'text-red-600' : 'text-emerald-700'}>{diff > 0 ? '+' : ''}{fmt(diff)}</span></div>
+                      <div className="flex justify-between"><span className="text-slate-500">Initial balance</span>
+                        <span>{fmt(topUpVendor.initialBalance)} → {fmt(newInitial)}</span></div>
+                    </div>
+                  )}
+                  {balanceErr && <p className="text-xs text-red-600">{balanceErr}</p>}
+                  <button onClick={handleSetBalance} disabled={!targetOk || savingBalance || Math.abs(diff) < 0.005}
+                    className="w-full bg-blue-700 hover:bg-blue-800 disabled:bg-slate-200 disabled:text-slate-400 text-white rounded py-2 text-mini font-bold uppercase tracking-wider transition-colors">
+                    {savingBalance ? 'Saving…' : 'Set balance'}
+                  </button>
+                </div>
+              </>
+              );
+            })()}
 
             {/* ── TOP-UP MODAL ── */}
             {modalMode === 'topup' && topUpVendor && (

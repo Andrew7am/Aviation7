@@ -326,6 +326,15 @@ function MainApp({ user }: { user: User }) {
   };
 
   const handleSaveVendor   = (v: VendorBalance) => { saveVendor(v); importSvc.audit('ADD_VENDOR', v.vendorName, `Initial balance: ${v.initialBalance}`); };
+  /* Set a wallet to the balance it should read today: the opening balance
+     moves by the difference, every ticket and top-up stays where it is. */
+  const handleSetBalance = async (v: VendorBalance, target: number, note: string) => {
+    const diff = Math.round((target - v.currentBalance) * 100) / 100;
+    const initial = Math.round((v.initialBalance + diff) * 100) / 100;
+    await saveVendor({ ...v, initialBalance: initial, currentBalance: target });
+    importSvc.audit('EDIT_VENDOR', v.vendorName,
+      `Balance set: ${v.currentBalance.toFixed(2)} -> ${target.toFixed(2)} (initial ${v.initialBalance.toFixed(2)} -> ${initial.toFixed(2)})${note ? ` - ${note}` : ''}`);
+  };
   const handleDeleteVendor = (id: string) => { if (confirm('Delete vendor?')) { deleteVendor(id); importSvc.audit('DELETE_VENDOR', id, 'Vendor deleted'); } };
   const handleTopUpDate    = async (tu: BalanceTopUp, date: string) => {
     await updateTopUpDate(tu.id, date);
@@ -855,7 +864,7 @@ function MainApp({ user }: { user: User }) {
         <div className="p-4 sm:p-6">
           <VendorBalances vendorBalances={vendorBalancesLive} topUps={topUps} tickets={tickets}
             canEdit={isAdmin}
-            onSaveVendor={handleSaveVendor} onDeleteVendor={handleDeleteVendor}
+            onSaveVendor={handleSaveVendor} onDeleteVendor={handleDeleteVendor} onSetBalance={isAdmin ? handleSetBalance : undefined}
             onTopUp={handleTopUp} onTopUpDate={handleTopUpDate}
             order={configuredWalletOrder()} onReorder={handleWalletOrder} />
         </div>
