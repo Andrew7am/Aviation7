@@ -62,6 +62,18 @@ console.log('\n3. One person written several ways is one name');
   check('adds up', namesAddUp(by, lines), true);
 }
 
+console.log('\n3b. A name the airline system cut short is the same person');
+{
+  // KSAML2989: his refund row is written TASHKANDI/ABDULZIZ MOHAMMEDSA.
+  const sheet = [row('r1', 'Abdulziz Mohammedsaeed Tashkandi', 1500, { currency: 'AED' }),
+    row('r2', 'TASHKANDI/ABDULZIZ MOHAMMEDSA', 1500, { currency: 'AED', status: 'Cancelled/Refunded', refund_amount: 1160 })];
+  const lines = [sale(['r1'], 'AED', 1500, 1500, 0),
+    { ...sale(['r2'], 'AED', 1160, 1160, 0), key: 'REFUND|r2', kind: 'REFUND' as const }];
+  const by = priceByName(lines, sheet);
+  check('one person', by.length, 1);
+  check('his ticket less his refund', by[0].charged, 340);
+}
+
 console.log('\n4. Two people a short name could mean are not merged');
 {
   const sheet = [row('r1', 'Fahad Saleh', 100), row('r2', 'Fahad Ali Saleh', 200), row('r3', 'Fahad Omar Saleh', 300)];

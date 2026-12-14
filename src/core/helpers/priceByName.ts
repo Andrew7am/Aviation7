@@ -48,10 +48,13 @@ function namesIn(cell: string): string[] {
   return (cell || '').split(/\s*(?:[,;\n]|\s&\s|\sand\s)\s*/i).map(s => s.trim()).filter(s => wordsOf(s).length && !NOT_A_NAME.test(s));
 }
 
-/** Every word of `short` is in `long`, a word of it perhaps written as two run together. */
+/** Every word of `short` is in `long`: the same word, two of its words run
+ *  together, or the start of one cut off the way an airline system cuts a
+ *  long name ("MOHAMMEDSA" for MOHAMMEDSAEED, KSAML2989, 14 Dec 2026). */
 function partOf(short: string[], long: string[]): boolean {
-  if (short.length >= long.length && short.join('') !== long.join('')) return false;
-  return short.every(w => long.includes(w) || long.some((_, i) => long.slice(i).reduce<string[]>((acc, x) => [...acc, (acc.at(-1) ?? '') + x], []).includes(w)));
+  if (short.length > long.length) return false;
+  const runs = long.flatMap((_, i) => long.slice(i).reduce<string[]>((acc, x) => [...acc, (acc.at(-1) ?? '') + x], []));
+  return short.every(w => long.includes(w) || runs.includes(w) || (w.length >= 5 && long.some(x => x.length > w.length && x.startsWith(w))));
 }
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
