@@ -162,5 +162,54 @@ console.log('\n10. A sales-report row the invoice does not mention is left alone
     [...r.fresh, ...r.settlements, ...r.updates, ...r.duplicates].some(x => x.id === 'later'), false);
 }
 
+console.log('\n11. The sales report arriving after the invoice already settled the refund');
+{
+  // 14 Dec 2026: three refunds the invoice had settled on 6-7 Dec came in again
+  // from the sales report, rounded to the dirham and dated the 1st, and were
+  // inserted as new credits (12,049.00 AED counted twice).
+  const existing = [
+    fromInvoice({ id: 'rf-077', ticketNo: '5512559523', airlineCode: '077', status: 'REFUND', date: '2026-12-07',
+      amount: -2242.5, commission: -257.5, totalDoc: 2500, reqNum: 'KSACO363-AV', pnr: 'ZRHKTD' }),
+    fromInvoice({ id: 'rf-235', ticketNo: '5512559637', airlineCode: '235', status: 'REFUND', date: '2026-12-06',
+      amount: -9060.6, commission: -149.4, totalDoc: 9210, reqNum: 'KSACO363-AV', pnr: 'ZNXFOK' }),
+  ];
+  const incoming = [
+    fromSalesReport({ ticketNo: '5512559523', airlineCode: '077', status: 'REFUND', date: '2026-12-01',
+      amount: -2242, commission: -258, totalDoc: 2500, reqNum: '', pnr: 'ZRHKTD', serial: undefined }),
+    fromSalesReport({ ticketNo: '5512559637', airlineCode: '235', status: 'REFUND', date: '2026-12-01',
+      amount: -9210, commission: 0, totalDoc: 9210, reqNum: '', pnr: 'ZNXFOK', serial: undefined }),
+  ];
+  const r = detectDuplicatesAgainstExisting(incoming, existing);
+  check('no refund is inserted again', r.fresh.length, 0);
+  check('nothing is settled over the invoice figures', r.settlements.length, 0);
+  check('both are held as already there', r.duplicates.map(d => d.ticketNo).sort(), ['5512559523', '5512559637']);
+
+  // A second refund on the same document months later is a real one.
+  const later = detectDuplicatesAgainstExisting([fromSalesReport({ ticketNo: '5512559523', airlineCode: '077',
+    status: 'REFUND', date: '2027-04-01', amount: -500, commission: 0, totalDoc: 500, reqNum: '', serial: undefined })], existing);
+  check('a refund months later still arrives', later.fresh.length, 1);
+}
+
+console.log('\n12. A settled row never changes from a sales report, old or new');
+{
+  // The user's rule (14 Dec 2026): once settled from the IATA invoice, an old
+  // report pulled later must not move the date, the commission or anything.
+  const settled = fromInvoice({ id: 'set-1', date: '2026-08-16', amount: 2630, commission: 180, totalDoc: 2810,
+    pnr: '', reqNum: '', serial: undefined });
+  const oldReport = fromSalesReport({ date: '2026-08-14', amount: 2810, commission: 0, pnr: 'ZRWT9Z', reqNum: 'KSAML2025' });
+  const r = detectDuplicatesAgainstExisting([oldReport], [settled]);
+  check('no new row', r.fresh.length, 0);
+  check('no settlement over the invoice', r.settlements.length, 0);
+  check('no update, not even a blank PNR or request', r.updates.length, 0);
+  check('held as already there', r.duplicates.length, 1);
+
+  // A ticket held under the airline's own portal that the invoice settled.
+  const portal = t({ id: 'tk-1', source: 'Turkish Airlines', channel: 'BSP', date: '2026-08-16',
+    amount: 2630, commission: 180, totalDoc: 2810, reqNum: 'KSAML2025' });
+  const p = detectDuplicatesAgainstExisting([fromSalesReport({ date: '2026-08-14', commission: 0, amount: 2810 })], [portal]);
+  check('portal row: no settlement from the report', p.settlements.length, 0);
+  check('portal row: no new row', p.fresh.length, 0);
+}
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

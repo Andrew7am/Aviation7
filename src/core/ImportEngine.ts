@@ -159,6 +159,23 @@ function settlesNothing(held: Ticket, incoming: Ticket): boolean {
   return true;
 }
 
+/** Does the incoming row carry detail the held one lacks? */
+function enrichesRow(t: Ticket, held: Ticket): boolean {
+  const adds = (incoming?: string, h?: string) => !!incoming?.trim() && !h?.trim();
+  return adds(t.route, held.route) ||
+    adds(t.passengerName, held.passengerName) ||
+    adds(t.pnr, held.pnr) ||
+    adds(t.reqNum, held.reqNum) ||
+    (!!t.fop && t.fop !== held.fop);
+}
+
+/** Two dates no more than `days` apart; a missing date does not rule it out. */
+function withinDays(a: string | undefined, b: string | undefined, days: number): boolean {
+  const pa = Date.parse((a || '').slice(0, 10)), pb = Date.parse((b || '').slice(0, 10));
+  if (Number.isNaN(pa) || Number.isNaN(pb)) return true;
+  return Math.abs(pa - pb) / 86_400_000 <= days;
+}
+
 export function detectDuplicatesAgainstExisting(
   newTickets: Ticket[],
   existingTickets: Ticket[]
@@ -252,6 +269,9 @@ export function detectDuplicatesAgainstExisting(
     if (!existing && isSettlementSource(t.source)) {
       const doc = findDocument(t);
       if (doc && !isSettlementSource(doc.source)) {
+        // A sales report (no channel) for a portal row the invoice already
+        // settled: the invoice's figures are final, nothing moves.
+        if (!t.channel && doc.channel) { duplicates.push(asHeld(t, doc)); return; }
         // Already settled once. Re-uploading the same invoice would otherwise
         // list it again under "settled from invoice" with every figure
         // identical, which reads as a discrepancy the file does not contain —
@@ -322,6 +342,29 @@ export function detectDuplicatesAgainstExisting(
       return;
     }
 
+    // ── The sales report arriving AFTER the invoice settled the document ──
+    //
+    // The same pair the other way round. The invoice came first, so the row
+    // held carries the invoice's channel and figures; the report now describes
+    // the same document with its own rounding (2,242.00 for 2,242.50), no
+    // commission for some carriers, and its own date. None of that is a second
+    // credit. Without this the refund branch below compared payables, found
+    // them a few fils apart and inserted the document again: three refunds held
+    // twice, 12,049.00 AED of credit that never happened (14 Dec 2026).
+    //
+    // Once settled from the invoice, the row is final: a sales report, however
+    // old or new, changes nothing on it - not the date, not the commission, not
+    // the payable, not even a blank field (the user's rule, 14 Dec 2026). It is
+    // shown as already held and saved nowhere. A credit is held only within a
+    // month of the settled one, so a genuine second refund on the same
+    // document, months apart, still arrives; a sale has no such second.
+    const settledHeld = [...held].reverse().find(h => !!h.channel);
+    if (isSettlementSource(t.source) && !t.channel && settledHeld
+        && (t.amount >= 0 || withinDays(settledHeld.date, t.date, 31))) {
+      duplicates.push(asHeld(t, settledHeld));
+      return;
+    }
+
     // The mirror image: a portal report arriving for a document the invoice
     // already settled. The money on the settled row is the better figure, so
     // the portal row is not added — it may still contribute a req number.
@@ -385,14 +428,7 @@ export function detectDuplicatesAgainstExisting(
     // all, so 43 tickets sit there with both blank while the newer report
     // states them. Treating that as "nothing to do" would keep the ledger
     // emptier than the file it was just given.
-    const adds = (incoming?: string, held?: string) => !!incoming?.trim() && !held?.trim();
-    const enriches = existing && (
-      adds(t.route, existing.route) ||
-      adds(t.passengerName, existing.passengerName) ||
-      adds(t.pnr, existing.pnr) ||
-      adds(t.reqNum, existing.reqNum) ||
-      (!!t.fop && t.fop !== existing.fop)
-    );
+    const enriches = existing && enrichesRow(t, existing);
 
     // REFUND / FUND / ADM / ACM. dupKey() gives these a status-scoped format
     // (no source or pnr) so they can never collide with an ISSUE on the same
