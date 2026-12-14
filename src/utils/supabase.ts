@@ -1,7 +1,15 @@
 import { createClient } from '@supabase/supabase-js';
 
-const supabaseUrl = import.meta.env.VITE_SUPABASE_URL as string;
-const supabaseAnonKey = import.meta.env.VITE_SUPABASE_ANON_KEY as string;
+/* Vite puts the env on import.meta at build time; plain Node (the test
+   scripts under scripts/, run with tsx) has no import.meta.env at all. Since
+   26 Nov a component the tests load reaches this file through a service, and
+   reading .VITE_SUPABASE_URL off undefined crashed four of them on import -
+   and, because `npm test` is one && chain, silently skipped every test after
+   them. Outside Vite the client is built against a placeholder that nothing
+   calls; inside Vite a missing URL still fails loudly as before. */
+const viteEnv = import.meta.env as ImportMetaEnv | undefined;
+const supabaseUrl = viteEnv ? (viteEnv.VITE_SUPABASE_URL as string) : 'http://localhost:54321';
+const supabaseAnonKey = viteEnv ? (viteEnv.VITE_SUPABASE_ANON_KEY as string) : 'not-configured-outside-vite';
 
 export const supabase = createClient(supabaseUrl, supabaseAnonKey, {
   auth: { persistSession: true, autoRefreshToken: true },
