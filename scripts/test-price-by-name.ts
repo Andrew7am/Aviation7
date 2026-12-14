@@ -5,7 +5,7 @@
  *
  * Run: npx tsx scripts/test-price-by-name.ts
  */
-import { priceByName, namesAddUp, nameKey, NO_NAME } from '../src/core/helpers/priceByName';
+import { priceByName, namesAddUp, nameKey, NO_NAME, samePerson, personWords } from '../src/core/helpers/priceByName';
 import type { PriceLine } from '../src/core/helpers/priceReview';
 import type { ProfitSheetRow } from '../src/core/helpers/aviationProfit';
 import type { Ticket } from '../src/types';
@@ -49,7 +49,7 @@ console.log('\n2. One row naming two passengers is split evenly');
 
 console.log('\n3. One person written several ways is one name');
 {
-  check('order and spacing do not matter', nameKey('DERKALEXANDER WILLEMS') === nameKey('Willems Derk Alexander'), true);
+  check('order does not matter', nameKey('DERK ALEXANDER WILLEMS') === nameKey('Willems Derk Alexander'), true);
   check('a GDS name with its title', nameKey('ALI/AHMED MR') === nameKey('Ahmed Ali'), true);
   const sheet = [row('r1', 'DERK ALEXANDER WILLEMS', 500), row('r2', 'Derkalexander', 129), row('r3', 'ABDULRHMAN ALAMRI', 300),
     row('r4', 'ALAMRI/ABDULRHMAN ABDULLAH R', 10), row('r5', 'HUGO BERTHELSEN', 700)];
@@ -72,6 +72,42 @@ console.log('\n3b. A name the airline system cut short is the same person');
   const by = priceByName(lines, sheet);
   check('one person', by.length, 1);
   check('his ticket less his refund', by[0].charged, 340);
+}
+
+console.log('\n3c. One person: spelling, order, initials, a cut-off word (the user, 14 Dec 2026)');
+{
+  const P = (a: string, b: string) => samePerson(personWords(a), personWords(b));
+  check('father written first, then him', P('Ahmed Mohammed', 'Mohamed Ahmed'), 'same');
+  check('IBRAHEEM and IBRAHIM', P('AHMED IBRAHEEM', 'Ahmed Ibrahim'), 'same');
+  check('EHAB and EIHAB, an initial left out', P('DAYALA EHAB A AKHDAR', 'DAYALA EIHAB AKHDAR'), 'part');
+  check("the father's initial", P('SAUD A ALBRAHIM', 'SAUD ABDULAZIZ ALBRAHIM'), 'same');
+  check('a word cut off (ABBA)', P('MOUSTAFA KHALED ABBA ELSHERIF', 'MOUSTAFA KHALED ABBAS ELSHERIF'), 'same');
+  check('one letter wrong in a family name', P('Selman Saleh Nur Gunjar', 'SELMAN SALEH NUR TGUNJAR'), 'same');
+  check('surname first, AL dropped', P('THEBAITI ARIG ABDULLAH M', 'ARIG ABDULLAH M ALTHEBAITI'), 'same');
+  check('first name and family name only', P('DAYALA AKHDAR', 'DAYALA EIHAB AKHDAR'), 'part');
+  check('GDS SURNAME/GIVEN', P('ALAMRI/ABDULRHMAN ABDULLAH R', 'ABDULRHMAN ABDULLAH R ALAMRI'), 'same');
+  check('ADT stuck on a cut-off word', P('KRISHAN KUMARSINADT CHUDASAMA', 'KRISHAN KUMARSINH CHUDASAMA'), 'same');
+  check('a first letter lost (ALUMBO)', P('Fabio Leonardo Alumbo', 'FABIO LEONARDO PALUMBO'), 'same');
+  check('TAWEEL and TAWHEEL', P('Maram Ahmed Taweel', 'MARAM AHMED TAWHEEL'), 'same');
+  check('two letters swapped in a long word', P('REEM ABDULMOHSIN ABDULMALIK AL SHEIKH', 'REEM ABDULMOSHIN ABDULMALIK AL SHEIKH'), 'same');
+  check('a family name split in two (SANDOKJ I)', P('ABDULKAREEM MOHAMMED SANDOKJI', 'ABDULKAREEM MOHAMMED SANDOKJ I'), 'part');
+  check('SR after the name', P('LUCAS SAMUEL PITASSI', 'LUCAS SAMUEL PITASSI SR'), 'same');
+  check('two letters of a middle name (MA)', P('ABDELRAHMAN MOHAMED MA REKABY', 'ABDELRAHMAN MOHAMED MAHMOUD REKABY'), 'same');
+  console.log('   ...and who is NOT one person:');
+  check('MAHMOUD is not MASOUD', P('Mohamed Mahmoud', 'Mohamed Masoud'), null);
+  check('siblings: another first name', P('NAWAF MOHAMED ALSHENAIFI', 'SALMA MOHAMED ALSHENAIFI'), null);
+  check('a daughter beside her father', P('Alya Mohamed Alshenaifi', 'MOHAMED ALI ALSHENAIFI'), null);
+  check('the father beside his son', P('MOHAMMED ALZAHRANI', 'TAREK MOHAMMAD ALZAHRANI'), null);
+  check('sisters a letter apart', P('HANAN SHAYA ALAJMI', 'HANAA SHAYA ALAJMI'), null);
+  check('sisters with a short first name', P('ALAA AHMED SALEH', 'ALIA AHMED SALEH'), null);
+  // Merged wrongly by a first version on the live files (KSAML1276, KSAML1928), 14 Dec 2026.
+  check('MOHAMED HAMMAD is not MAHMOUD AHMED', P('MOHAMED HAMMAD', 'MAHMOUD AHMED'), null);
+  check('HUDA MOHAMMED is not AHMED ALAHMADI', P('HUDA MOHAMMED', 'AHMED ALAHMADI'), null);
+  check('an initial is never a family name', P('KHALED AL ATRASH', 'KHALID IBRAHIM A ALHATHLOL'), null);
+  check('FAWAZ is not HAFEZ', P('MOHAMMAD FAWAZ MIZYED', 'MOHAMED AHMED HAFEZ M SOLIMAN'), null);
+  check('HANA is not HANAN', P('HANA ALI SALEH', 'HANAN ALI SALEH'), null);
+  check('the same letters are not the same name', nameKey('HUDA MOHAMMED') === nameKey('MAHMOUD AHMED'), false);
+  check("a family name is not the father's name", P('MOHAMMAD ALHASOON', 'MOHAMED ASHRAF MOHAMED HASSAN AZIZA'), null);
 }
 
 console.log('\n4. Two people a short name could mean are not merged');

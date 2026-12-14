@@ -24,22 +24,22 @@ import type { Ticket } from '../../types';
 import type { ProfitSheetRow } from './aviationProfit';
 import { priceTotals, type PriceLine, type PriceTotal } from './priceReview';
 
-const TITLES = new Set(['MR', 'MRS', 'MS', 'MISS', 'MSTR', 'MASTER', 'DR', 'CHD', 'INF', 'ADT', 'ENG']);
+const TITLES = new Set(['MR', 'MRS', 'MS', 'MISS', 'MSTR', 'MASTER', 'DR', 'CHD', 'INF', 'ADT', 'ENG', 'SR', 'JR']);
 export const NO_NAME = '(no name)';
 /** What their sheet writes when it has no name: not a passenger. */
 const NOT_A_NAME = /^(client name not found|not found|n\/?a|none|-+|tbc|tba)$/i;
 
 /** A name's words, without titles or the passenger type a GDS glues on ("SHAMSIADT"). */
 function wordsOf(name: string): string[] {
-  const gds = name.includes('/');
   return (name || '').toUpperCase().replace(/[^A-Z؀-ۿ ]+/g, ' ').split(/\s+/)
-    .map(w => (gds && w.length > 5 ? w.replace(/(ADT|CHD|INF)$/, '') : w))
+    .map(w => (w.length >= 5 ? w.replace(/(ADT|CHD|INF)$/, '') : w))
     .filter(w => w && !TITLES.has(w));
 }
 
-/** The same person however the words were ordered or spaced: "ALI/AHMED MR", "Ahmed Ali". */
+/** The same words in any order: "ALI/AHMED MR", "Ahmed Ali". Words, not letters -
+ *  HUDA MOHAMMED and MAHMOUD AHMED are written with the very same letters. */
 export function nameKey(name: string): string {
-  return wordsOf(name).join('').split('').sort().join('');
+  return wordsOf(name).sort().join(' ');
 }
 
 /** One cell naming several passengers: "Ahmed Ali, Sara Ali" or one a line. */
@@ -48,13 +48,104 @@ function namesIn(cell: string): string[] {
   return (cell || '').split(/\s*(?:[,;\n]|\s&\s|\sand\s)\s*/i).map(s => s.trim()).filter(s => wordsOf(s).length && !NOT_A_NAME.test(s));
 }
 
-/** Every word of `short` is in `long`: the same word, two of its words run
- *  together, or the start of one cut off the way an airline system cuts a
- *  long name ("MOHAMMEDSA" for MOHAMMEDSAEED, KSAML2989, 14 Dec 2026). */
-function partOf(short: string[], long: string[]): boolean {
-  if (short.length > long.length) return false;
-  const runs = long.flatMap((_, i) => long.slice(i).reduce<string[]>((acc, x) => [...acc, (acc.at(-1) ?? '') + x], []));
-  return short.every(w => long.includes(w) || runs.includes(w) || (w.length >= 5 && long.some(x => x.length > w.length && x.startsWith(w))));
+/** A person's words in the order a person says them: "ALAMRI/ABDULRHMAN A" is ABDULRHMAN A ALAMRI.
+ *  A lone AL or EL is joined to the word after it, so "AL SAUD" and "ALSAUD" read alike. */
+export function personWords(name: string): string[] {
+  const m = /^\s*([^/]+)\/(.+)$/.exec(name || '');
+  const w = wordsOf(m ? `${m[2]} ${m[1]}` : name);
+  const out: string[] = [];
+  for (let i = 0; i < w.length; i++) out.push(/^(AL|EL)$/.test(w[i]) && w[i + 1] ? w[i] + w[++i] : w[i]);
+  return out;
+}
+
+/** A word without its article, doubled letters written once: MOHAMMED and MOHAMED, ALOTAIBI and OTAIBI. */
+const plainWord = (w: string) => w.replace(/^(AL|EL)(?=\w{3})/, '').replace(/(.)\1+/g, '$1');
+/* Its consonants in order: two spellings of one name keep them all (KHALED and
+   KHALID, IBRAHEEM and IBRAHIM); MOHAMED and MAHMOUD keep them too, which is
+   why a spelling is also held to a letter or two of the whole word. */
+const consonants = (w: string) => w[0] + w.slice(1).replace(/[AEIOUYW]/g, '');
+function distance(a: string, b: string): number {
+  const d = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = d[0]; d[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const cur = d[j];
+      d[j] = Math.min(d[j] + 1, d[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = cur;
+    }
+  }
+  return d[b.length];
+}
+
+/**
+ * Two written words for the same word of a name. A first name is held to more:
+ * sisters are HANAN and HANAA, ALAA and ALIA. `last`: the word is a family
+ * name, which an initial never stands for.
+ */
+function sameWord(a: string, b: string, first: boolean, last = false): boolean {
+  if (a === b) return true;
+  const pa = plainWord(a), pb = plainWord(b);
+  if (pa === pb) return true;
+  const [s, l] = pa.length <= pb.length ? [pa, pb] : [pb, pa];
+  /* An initial: never a first name, never a family name. */
+  if (s.length === 1) return !first && !last && l.startsWith(s);
+  /* The start of a word an airline system cut off: ABBA for ABBAS, MOHAMMEDSA.
+     Written as it was: HANAA is not the start of HANAN. */
+  const [rs, rl] = a.length <= b.length ? [a, b] : [b, a];
+  if (rs.length >= (first ? 5 : last ? 3 : 2) && rl.startsWith(rs)) return true;
+  if (s.length < (first ? 5 : 4) && !(!first && rs.length >= 5)) return false;
+  /* The same name spelt another way: every consonant kept, a letter or two apart. */
+  const d = distance(s, l);
+  if (consonants(s) === consonants(l) && d <= (s.length >= 7 ? 2 : 1)) return true;
+  /* A slip in a word that is not the first name: a letter (GUNJAR, TGUNJAR;
+     TAWEEL, TAWHEEL; ALUMBO, PALUMBO) or, in a long one, two (ABDULMOHSIN,
+     ABDULMOSHIN). */
+  if (first) return false;
+  const raw = distance(rs, rl);
+  return (s.length >= 5 && d <= 1) || (rs.length >= 5 && raw <= 1) || (s.length >= 9 && d <= 2);
+}
+
+/**
+ * Are these one person? `same`: as many words, each matched, in any order -
+ * "Ahmed Mohammed" and "Mohamed Ahmed", the father's name written first one
+ * time and second the next (the user, 14 Dec 2026). `part`: every word of the
+ * shorter is in the longer and both start with the same first name ("SAUD A
+ * ALBRAHIM", "SAUD ABDULAZIZ ALBRAHIM"). Siblings never match: their first
+ * names differ (NAWAF / SALMA MOHAMED ALSHENAIFI), and a name that is the
+ * father's (MOHAMMED ALZAHRANI beside TAREK MOHAMMAD ALZAHRANI) starts with
+ * another first name.
+ */
+export function samePerson(a: string[], b: string[]): 'same' | 'part' | null {
+  if (!a.length || !b.length) return null;
+  const [s, l] = a.length <= b.length ? [a, b] : [b, a];
+  const used = new Array(l.length).fill(false);
+  const take = (w: string, isFirst: boolean, at?: number, isLast = false): boolean => {
+    for (let i = at ?? 0; i < (at === undefined ? l.length : at + 1); i++) {
+      if (used[i]) continue;
+      /* One word, or two or three of theirs run together ("DERKALEXANDER"). */
+      for (let n = 1; n <= 3 && i + n <= l.length; n++) {
+        if (used.slice(i, i + n).some(Boolean)) break;
+        const run = l.slice(i, i + n).join('');
+        if (n === 1 ? sameWord(w, run, isFirst, isLast || i === l.length - 1) : w === run) { for (let k = i; k < i + n; k++) used[k] = true; return true; }
+      }
+    }
+    return false;
+  };
+  if (s.length === l.length && s.every((w, i) => take(w, i === 0, undefined, i === s.length - 1))) return 'same';
+  used.fill(false);
+  /* The shorter name: its first name the other's first name, its family name
+     the other's family name (MOHAMMAD ALHASOON is not part of MOHAMED ASHRAF
+     MOHAMED HASSAN AZIZA), and every word between somewhere in it. */
+  if (!take(s[0], true, 0)) return null;
+  if (s.length === 1) return s.length === l.length ? 'same' : 'part';
+  /* The family name: the other's last word, or its last words run together (SANDOKJ I). */
+  const lastWord = s[s.length - 1];
+  const ends = [l.length - 1, l.length - 2, l.length - 3].filter(i => i > 0 && !used.slice(i).some(Boolean));
+  const end = ends.find(i => (i === l.length - 1 ? sameWord(lastWord, l[i], false, true) : l.slice(i).join('') === lastWord));
+  if (end === undefined) return null;
+  for (let k = end; k < l.length; k++) used[k] = true;
+  if (s.slice(1, -1).every(w => take(w, false))) return s.length === l.length ? 'same' : 'part';
+  return null;
 }
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
@@ -123,17 +214,32 @@ export function priceByName(lines: PriceLine[], sheet: ProfitSheetRow[], tickets
     }));
   }
 
-  /* One person, several spellings: a shorter name goes under the one fuller
-     name it is part of - never when two people in the file could be meant. */
+  /* One person, several spellings (the user, 14 Dec 2026). Names that are
+     the same words in any order go together first; then a shorter name goes
+     under the one fuller person it is part of - never when two people in the
+     file could be meant. */
   const keys = [...spellings.keys()].filter(k => k !== NO_NAME);
-  const wordsByKey = new Map(keys.map(k => [k, wordsOf([...spellings.get(k)!].sort((a, b) => b.length - a.length)[0])]));
-  const home = new Map<string, string>();
-  for (const k of keys) {
-    const w = wordsByKey.get(k)!;
-    const fuller = keys.filter(o => o !== k && wordsByKey.get(o)!.join('').length > w.join('').length && partOf(w, wordsByKey.get(o)!));
-    if (fuller.length === 1) home.set(k, fuller[0]);
+  const wordsByKey = new Map(keys.map(k => [k, personWords([...spellings.get(k)!].sort((a, b) => personWords(b).length - personWords(a).length || b.length - a.length)[0])]));
+  const parent = new Map(keys.map(k => [k, k]));
+  const rootOf = (k: string): string => { let r = k; while (parent.get(r) !== r) r = parent.get(r)!; return r; };
+  const join = (a: string, b: string) => { const ra = rootOf(a), rb = rootOf(b); if (ra !== rb) parent.set(ra, rb); };
+  for (let i = 0; i < keys.length; i++) for (let j = i + 1; j < keys.length; j++) {
+    const a = wordsByKey.get(keys[i])!, b = wordsByKey.get(keys[j])!;
+    if (a.length === b.length && samePerson(a, b) === 'same') join(keys[i], keys[j]);
   }
-  const rootOf = (k: string) => { let r = k; for (let i = 0; i < 5 && home.has(r); i++) r = home.get(r)!; return r; };
+  const longest = (r: string) => keys.filter(k => rootOf(k) === r).map(k => wordsByKey.get(k)!)
+    .sort((a, b) => b.length - a.length || b.join('').length - a.join('').length)[0];
+  const byLength = [...keys].sort((a, b) => wordsByKey.get(b)!.length - wordsByKey.get(a)!.length);
+  for (let pass = 0; pass < 2; pass++) for (const k of byLength) {
+    const w = wordsByKey.get(k)!, mine = rootOf(k);
+    const fuller = new Set(keys.filter(o => rootOf(o) !== mine && wordsByKey.get(o)!.length > w.length
+      && samePerson(w, wordsByKey.get(o)!) === 'part').map(rootOf));
+    /* Part of one person only - and that person is not itself part of another. */
+    if (fuller.size === 1) {
+      const target = [...fuller][0];
+      if (longest(target).length > longest(mine).length) join(k, target);
+    }
+  }
   for (const s of shares) s.req = s.req === NO_NAME ? NO_NAME : rootOf(s.req);
 
   const written = new Map<string, string[]>();
