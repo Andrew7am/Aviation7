@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Download, Loader2, ChevronDown, ChevronRight } from 'lucide-react';
 import {
   priceTotals, booksVsReview, RESULT_LABEL, RESULT_MEANS, needsReason, blocksClosing,
@@ -11,6 +11,8 @@ import { PROFIT_FROM } from '../core/config/profit';
 import type { Explanation } from '../core/helpers/sheetMemory';
 import { totalInSar, useSarTotal, inSar, sarRule, AED_TO_SAR, USD_TO_AED } from '../core/helpers/sarTotal';
 import { priceByName, NO_NAME, type NameTotal } from '../core/helpers/priceByName';
+import { AppSettingsService } from '../services/AppSettingsService';
+import { reqTokensOf } from '../core/helpers/reqTokens';
 
 /**
  * The file's prices, under its counts: what operations was given against
@@ -99,7 +101,15 @@ export const PriceReview: React.FC<{
   const perReq = useMemo(() => priceTotals(all, true), [all]);
   /* Name by name, as operations writes the file (the user, 14 Dec 2026):
      their rows carry a name each and often no total. */
-  const byName = useMemo(() => (lines && sheet?.length ? priceByName(lines, sheet, books ?? []) : []), [lines, sheet, books]);
+  const [samePeople, setSamePeople] = useState<Record<string, string[][]>>({});
+  useEffect(() => { if (sheet?.length) new AppSettingsService().samePeople().then(setSamePeople).catch(() => setSamePeople({})); }, [sheet]);
+  const byName = useMemo(() => {
+    if (!lines || !sheet?.length) return [];
+    /* The user's own "one person" for the files in view only. */
+    const reqs = new Set(lines.flatMap(l => reqTokensOf(l.req)));
+    const groups = Object.entries(samePeople).filter(([r]) => reqTokensOf(r).some(t => reqs.has(t))).flatMap(([, g]) => g);
+    return priceByName(lines, sheet, books ?? [], groups);
+  }, [lines, sheet, books, samePeople]);
   const people = useMemo(() => {
     const m = new Map<string, NameTotal[]>();
     for (const n of byName) m.set(n.req, [...(m.get(n.req) ?? []), n]);

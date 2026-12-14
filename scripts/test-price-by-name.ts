@@ -110,6 +110,16 @@ console.log('\n3c. One person: spelling, order, initials, a cut-off word (the us
   check("a family name is not the father's name", P('MOHAMMAD ALHASOON', 'MOHAMED ASHRAF MOHAMED HASSAN AZIZA'), null);
 }
 
+console.log('\n3d. Names the user said are one person');
+{
+  const sheet = [row('r1', 'MOHAMMED SALEH DADT ALMANSORI', 300), row('r2', 'MOHAMMED SALEH DAHAN ALMANSORI', 700)];
+  const lines = [sale(['r1'], 'SAR', 300, 290, 0), sale(['r2'], 'SAR', 700, 690, 0)];
+  check('two names on their own', priceByName(lines, sheet).length, 2);
+  const by = priceByName(lines, sheet, [], [['MOHAMMED SALEH DADT ALMANSORI', 'MOHAMMED SALEH DAHAN ALMANSORI']]);
+  check('one person once the user says so', by.length, 1);
+  check('carrying both', by[0].charged, 1000);
+}
+
 console.log('\n4. Two people a short name could mean are not merged');
 {
   const sheet = [row('r1', 'Fahad Saleh', 100), row('r2', 'Fahad Ali Saleh', 200), row('r3', 'Fahad Omar Saleh', 300)];

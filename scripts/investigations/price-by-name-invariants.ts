@@ -26,6 +26,7 @@ const ledger = (await c.query(`select id, ticket_no, source, date::text date, am
     reqNum: r.req_num, pnr: r.pnr ?? undefined, status: r.status ?? undefined, currency: r.currency, originalCurrency: r.original_currency ?? undefined,
     originalAmount: r.original_amount == null ? undefined : Number(r.original_amount), passengerName: r.passenger_name ?? '' })) as any[];
 const voided = (await c.query(`select ticket_no from void_tickets`)).rows.map((r: any) => r.ticket_no);
+const same: Record<string, string[][]> = (await c.query(`select value from app_settings where key = 'same_people'`)).rows[0]?.value ?? {};
 await c.end();
 
 const reqs = process.argv[2] ? process.argv[2].split(',') : [...new Set(at.flatMap((r: any) => reqTokensOf(r.req_num)))].sort();
@@ -36,7 +37,7 @@ for (const req of reqs) {
   files++;
   const books = ledger.filter(t => withoutAvMark(t.reqNum || '').toUpperCase() === req);
   const rows = at.filter((r: any) => reqTokensOf(r.req_num).includes(req));
-  const by = priceByName(lines, rows as any, books);
+  const by = priceByName(lines, rows as any, books, Object.entries(same).filter(([r]) => reqTokensOf(r).includes(req)).flatMap(([, g]) => g));
   names += new Set(by.map(n => n.req)).size;
   noName += by.filter(n => n.req === '(no name)').length;
   if (!namesAddUp(by, lines)) broken.push(req);

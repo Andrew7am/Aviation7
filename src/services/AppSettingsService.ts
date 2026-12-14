@@ -35,6 +35,17 @@ export class AppSettingsService {
     if (error) throw new Error(error.message);
   }
 
+  /**
+   * Names the user said are one person, file by file (the user, 14 Dec 2026):
+   * { "KSAML2682": [["MOHAMMED SALEH DADT ALMANSORI", "MOHAMMED SALEH DAHAN ALMANSORI"]] }.
+   * One small row, read when a file's prices are.
+   */
+  async samePeople(): Promise<Record<string, string[][]>> {
+    const { data, error } = await supabase.from('app_settings').select('value').eq('key', 'same_people').maybeSingle();
+    if (error) throw new Error(error.message);
+    return (data?.value && typeof data.value === 'object' ? data.value : {}) as Record<string, string[][]>;
+  }
+
   /** Every change on the screen in the Activity log, as it now stands. */
   async audit(entity: string, detail: string): Promise<void> {
     const { data: auth } = await supabase.auth.getUser();

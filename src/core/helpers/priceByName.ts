@@ -168,7 +168,9 @@ export interface NameTotal extends PriceTotal {
  * Every name in the review, with its money per currency. `tickets` lets a
  * line with no name of theirs fall back on our passenger name.
  */
-export function priceByName(lines: PriceLine[], sheet: ProfitSheetRow[], tickets: Ticket[] = []): NameTotal[] {
+export function priceByName(lines: PriceLine[], sheet: ProfitSheetRow[], tickets: Ticket[] = [],
+  /** Names the user said are one person (the user, 14 Dec 2026): each list one person. */
+  samePeople: string[][] = []): NameTotal[] {
   const byRow = new Map(sheet.map(r => [r.record_id, r]));
   const byTicket = new Map(tickets.map(t => [t.id, t]));
   /** Every spelling seen, by key. */
@@ -239,6 +241,11 @@ export function priceByName(lines: PriceLine[], sheet: ProfitSheetRow[], tickets
       const target = [...fuller][0];
       if (longest(target).length > longest(mine).length) join(k, target);
     }
+  }
+  /* What a person decided outranks every rule: these spellings are one. */
+  for (const group of samePeople) {
+    const present = [...new Set(group.map(nameKey).filter(k => parent.has(k)))];
+    for (const k of present.slice(1)) join(k, present[0]);
   }
   for (const s of shares) s.req = s.req === NO_NAME ? NO_NAME : rootOf(s.req);
 
