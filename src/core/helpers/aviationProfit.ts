@@ -28,6 +28,8 @@ export interface ProfitSheetRow {
   record_id: string; serials: string[]; pnr: string; status: string; req_num: string;
   net_cost: number | null; currency: string; issued_at: string | null; team_member: string;
   portal?: string; airline?: string; ticket_cell?: string; emd?: string;
+  /** Their Extracted Client Name: the passenger(s) the row is for. */
+  client_name?: string;
   /** Their Refund Amount: what operations was given back. */
   refund_amount?: number | null;
 }

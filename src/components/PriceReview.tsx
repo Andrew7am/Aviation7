@@ -10,6 +10,7 @@ import { sheetDataIssues, DATA_ISSUE_LABEL, DATA_ISSUE_FIX, type DataIssueKind }
 import { PROFIT_FROM } from '../core/config/profit';
 import type { Explanation } from '../core/helpers/sheetMemory';
 import { totalInSar, useSarTotal, inSar, sarRule, AED_TO_SAR, USD_TO_AED } from '../core/helpers/sarTotal';
+import { priceByName, NO_NAME, type NameTotal } from '../core/helpers/priceByName';
 
 /**
  * The file's prices, under its counts: what operations was given against
@@ -96,6 +97,16 @@ export const PriceReview: React.FC<{
   const issues = useMemo(() => (lines ? sheetDataIssues(lines, sheet ?? []) : []), [lines, sheet]);
   const [issuesOpen, setIssuesOpen] = useState(true);
   const perReq = useMemo(() => priceTotals(all, true), [all]);
+  /* Name by name, as operations writes the file (the user, 14 Dec 2026):
+     their rows carry a name each and often no total. */
+  const byName = useMemo(() => (lines && sheet?.length ? priceByName(lines, sheet, books ?? []) : []), [lines, sheet, books]);
+  const people = useMemo(() => {
+    const m = new Map<string, NameTotal[]>();
+    for (const n of byName) m.set(n.req, [...(m.get(n.req) ?? []), n]);
+    return [...m.values()];
+  }, [byName]);
+  const [namesOpen, setNamesOpen] = useState(false);
+  const [nameFilter, setNameFilter] = useState('');
   const counts = useMemo(() => {
     const m = new Map<PriceResult, number>();
     all.forEach(l => m.set(l.result, (m.get(l.result) ?? 0) + 1));
@@ -169,6 +180,12 @@ export const PriceReview: React.FC<{
     XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(skipped.length ? skipped.map(line) : [{ Request: 'None' }]), 'Not compared');
     if (issues.length) XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(issues.map(i => ({ 'What': DATA_ISSUE_LABEL[i.kind], 'Request': i.req,
       'Ticket(s)': i.docs.join(' / '), 'Amount': i.amount, 'Currency': i.currency, 'Detail': i.detail, 'Who puts it right': DATA_ISSUE_FIX[i.kind] }))), 'Data not right');
+    if (byName.length) XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(byName.map(n => ({
+      'Name': n.name, 'Also written as': n.alsoWritten.join(' ; '), 'Currency': n.currency, 'Tickets compared': n.tickets,
+      'Charged to operations': n.charged, 'Our net': n.net, 'Commission': n.commission, 'Aviation profit': n.aviation,
+      'Not compared yet (their figure)': n.uncompared, 'Our profit (commission + aviation)': n.profit,
+      'Charged in SAR': inSar({ [n.currency]: n.charged }).left.length ? '' : inSar({ [n.currency]: n.charged }).sar,
+    }))), 'By name');
     if (vsBooks) {
       const bk = XLSX.utils.json_to_sheet([
         { 'Ticket(s)': 'Ticket list of this file', 'Why': '', 'Ticket list': money(vsBooks.ours), 'Review': '', 'Review - ticket list': '', 'In SAR': inSar(vsBooks.ours).sar },
@@ -364,6 +381,59 @@ export const PriceReview: React.FC<{
                   </table>
                 </div>
               )}
+            </div>
+          )}
+
+          {people.length > 0 && (
+            <div className="border border-slate-200 rounded">
+              <button type="button" onClick={() => setNamesOpen(!namesOpen)}
+                className="w-full px-3 py-1.5 text-left text-mini font-bold uppercase text-slate-500 flex items-center gap-1.5 hover:bg-slate-50">
+                {namesOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+                Name by name ({people.filter(p => p[0].req !== NO_NAME).length})
+                <span className="normal-case font-normal text-slate-400">· what each passenger was charged, riyals and dirhams apart</span>
+              </button>
+              {namesOpen && (<>
+                <div className="px-3 pb-2">
+                  <input value={nameFilter} onChange={e => setNameFilter(e.target.value)} placeholder="Find a name"
+                    aria-label="Find a name"
+                    className="w-full sm:w-64 border border-slate-200 rounded px-2 py-1 text-xs" />
+                </div>
+                <div className="overflow-auto max-h-[50vh]">
+                  <table className="w-full text-xs min-w-[760px]">
+                    <thead className="sticky top-0 bg-white"><tr className="text-micro uppercase text-slate-400 border-b border-slate-100">
+                      {['Name', 'Cur', 'Tickets', 'Charged', 'Our net', 'Commission', 'Aviation', 'Not compared', 'Profit', ...(sarOn ? ['Charged in SAR'] : [])].map(h =>
+                        <th key={h} className={`px-2 py-1.5 ${h === 'Name' || h === 'Cur' ? 'text-left' : 'text-right'}`}>{h}</th>)}
+                    </tr></thead>
+                    <tbody className="font-mono">
+                      {people.filter(p => !nameFilter.trim() || [p[0].name, ...p[0].alsoWritten].some(n => n.toLowerCase().includes(nameFilter.trim().toLowerCase())))
+                        .map(p => {
+                          const both = inSar(Object.fromEntries(p.map(n => [n.currency, n.charged])));
+                          return p.map((n, i) => (
+                            <tr key={n.req + n.currency} className={`${i === p.length - 1 ? 'border-b border-slate-100' : ''}`}>
+                              <td className="px-2 py-1 font-sans font-bold text-slate-800 align-top"
+                                title={n.alsoWritten.length ? `Also written as: ${n.alsoWritten.join(' · ')}` : undefined}>
+                                {i === 0 ? <>{n.name}{n.alsoWritten.length > 0 && <span className="ml-1 font-normal text-slate-400">+{n.alsoWritten.length} spelling{n.alsoWritten.length === 1 ? '' : 's'}</span>}</> : ''}
+                              </td>
+                              <td className="px-2 py-1">{n.currency}</td>
+                              <td className="px-2 py-1 text-right">{n.tickets || '—'}</td>
+                              <td className="px-2 py-1 text-right font-bold text-slate-900">{fmt(n.charged)}</td>
+                              <td className="px-2 py-1 text-right">{fmt(n.net)}</td>
+                              <td className="px-2 py-1 text-right">{fmt(n.commission)}</td>
+                              <td className={`px-2 py-1 text-right font-bold ${n.aviation < 0 ? 'text-red-600' : 'text-emerald-700'}`}>{signed(n.aviation)}</td>
+                              <td className="px-2 py-1 text-right text-slate-500">{n.uncompared ? fmt(n.uncompared) : '—'}</td>
+                              <td className={`px-2 py-1 text-right ${n.profit < 0 ? 'text-red-600' : ''}`}>{signed(n.profit)}</td>
+                              {sarOn && <td className="px-2 py-1 text-right align-top">{i === 0 ? <>{fmt(both.sar)}{both.left.length ? <span className="text-amber-700"> +{both.left.join(', ')}</span> : null}</> : ''}</td>}
+                            </tr>
+                          ));
+                        })}
+                    </tbody>
+                  </table>
+                </div>
+                <p className="px-3 py-1.5 text-mini text-slate-400 border-t border-slate-100">
+                  The name is the one on their sheet (else the passenger on our ticket). One row naming several passengers is split evenly;
+                  the same person written several ways is put together under the fullest spelling. Added up, the names give the totals above.
+                </p>
+              </>)}
             </div>
           )}
 
