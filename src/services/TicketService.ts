@@ -1,3 +1,5 @@
+import { HOME_CURRENCIES } from '../core/helpers/toDirhams';
+import { rateToDirhams } from './fxRates';
 import { supabase, fetchAllRows } from '../utils/supabase';
 import { cacheGet, cachePut } from '../utils/ledgerCache';
 import { vendorCurrency } from '../core/helpers/sourceCurrency';
@@ -562,6 +564,14 @@ export class TicketService {
       if (col) row[col] = value;
     }
     if (Object.keys(row).length === 0) return;
+
+    /* A currency changed to a foreign one is put into dirhams by the
+       database (0053), at the rate of the ticket's day: have that rate there. */
+    const cur = String(patch.currency || '').toUpperCase();
+    if (cur && !HOME_CURRENCIES.has(cur) && cur !== 'USD') {
+      const { data } = await supabase.from('tickets').select('date').eq('id', ticketId).maybeSingle();
+      await rateToDirhams(cur, String(patch.date || data?.date || ''));
+    }
 
     const { error } = await supabase
       .from('tickets')

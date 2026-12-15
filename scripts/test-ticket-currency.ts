@@ -9,7 +9,7 @@
  * currency off the vendor and "Airline Website" is not an AED vendor.
  */
 import { ticketCurrency, vendorCurrency, sourceToCurrency, byCurrencyOrder } from '../src/core/helpers/sourceCurrency';
-import { toDirhams } from '../src/core/helpers/toDirhams';
+import { toDirhams, inDirhams, convertAt, foreignCurrency } from '../src/core/helpers/toDirhams';
 import { ticketFromPending } from '../src/core/helpers/pendingFromFindings';
 import type { Ticket } from '../src/types';
 
@@ -59,6 +59,27 @@ console.log('\n5. From their sheet into the books');
   check('a riyal ticket goes in as riyals',
         ticketFromPending({ ...p, amount: 1274, totalDoc: 1274, currency: 'SAR' }, 'id', 'u').currency, 'SAR');
 }
+
+console.log('\n6. Every foreign currency goes in as dirhams (15 Dec 2026)');
+await (async () => {
+  // R2VBSZ, Ryanair on KSAML1690: 84.11 EUR on 29 May 2026, when the ECB had 1.1644 dollars to the euro.
+  const asked: string[] = [];
+  const rate = async (c: string, d: string) => { asked.push(`${c} ${d}`); return 1.1644 * 3.67; };
+  const r = { ticketNo: 'R2VBSZ', source: 'Airline Website', date: '2026-05-29', amount: 84.11, totalDoc: 84.11, commission: 0, currency: 'EUR' } as Partial<Ticket>;
+  const t = await inDirhams(r, rate);
+  check('84.11 EUR is 359.43 AED', [t.amount, t.currency], [359.43, 'AED']);
+  check('at the rate of its own day', asked, ['EUR 2026-05-29']);
+  check('the euros kept', [t.originalCurrency, t.originalAmount], ['EUR', 84.11]);
+  check('never converted twice', (await inDirhams(t, rate)).amount, 359.43);
+  check('dollars still at the peg, no rate asked', [(await inDirhams({ amount: 70, currency: 'USD' }, rate)).amount, asked.length], [256.9, 1]);
+  check('riyals and dirhams are home currencies', [foreignCurrency({ currency: 'SAR' }), foreignCurrency({ currency: 'aed' })], ['', '']);
+  // A vendor's ticket is in its vendor's currency: only the label was foreign.
+  check('an RTS row labelled USD is not converted', foreignCurrency({ source: 'RTS', currency: 'USD' }), '');
+  check('an airline website purchase in pounds is', convertAt({ source: 'Airline Website', currency: 'GBP', amount: 10 }, 4.9).amount, 49);
+  let refused = '';
+  try { await inDirhams(r, async () => { throw new Error('no rate'); }); } catch (e) { refused = String(e); }
+  check('no rate, no ticket in euros', refused.includes('no rate'), true);
+})();
 
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed === 0 ? 0 : 1);

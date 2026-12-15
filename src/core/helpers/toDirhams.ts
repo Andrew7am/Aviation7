@@ -1,33 +1,73 @@
 /**
- * Dollars into dirhams, on the way into the books.
+ * Foreign currencies into dirhams, on the way into the books.
  *
- * A ticket bought on an airline's own website is paid in dollars; the books
- * are kept in dirhams. The dirham is pegged at 3.67 to the dollar, so that
- * is the rate, fixed — not a market quote that moves the books every time
- * somebody looks.
+ * A ticket bought on an airline's own website is paid in whatever the site
+ * charges — dollars mostly, euros on Ryanair or Pegasus — and the books are
+ * kept in dirhams. The user (15 Dec 2026): every foreign currency is
+ * converted to dirhams.
+ *
+ * The dirham is pegged at 3.67 to the dollar, so that is the dollar's rate,
+ * fixed. The euro is not pegged (4.27 dirhams in May 2026, 3.95 in
+ * December), so a euro ticket is converted at its own day's rate: the ECB's
+ * euro-to-dollar rate that day, times 3.67 (fxRates.ts fetches it).
  *
  * The original is kept beside the converted figure. Their sheet and the
  * airline's receipt both say "1,323.40 USD", and a ticket that only says
  * "4,856.88 AED" can no longer be matched against either.
+ *
+ * The database applies the same rule (migration 0053), so a row written by
+ * any path is converted; this does it first so the screen shows dirhams the
+ * moment a ticket is added.
  */
 import type { Ticket } from '../../types';
+import { vendorCurrency } from './sourceCurrency';
 
 export const USD_TO_AED = 3.67;
+/** The currencies the books are kept in: never converted. */
+export const HOME_CURRENCIES = new Set(['SAR', 'AED']);
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
 
-/** The ticket in dirhams, when it was in dollars. Anything else unchanged. */
-export function toDirhams<T extends Partial<Ticket>>(t: T): T {
-  if ((t.currency || '').toUpperCase() !== 'USD') return t;
-  if (t.originalCurrency) return t; // converted already — never twice
+/** The foreign currency a ticket still has to be converted from, or ''. */
+export function foreignCurrency(t: Partial<Ticket>): string {
+  const cur = (t.currency || '').trim().toUpperCase();
+  if (!cur || HOME_CURRENCIES.has(cur) || t.originalCurrency) return '';
+  // A vendor's ticket is in the vendor's currency whatever its label says:
+  // its figure was never foreign, only the word beside it.
+  if (vendorCurrency(t.source) !== null) return '';
+  return cur;
+}
+
+/** The ticket in dirhams at `rate` dirhams to one unit of its currency. */
+export function convertAt<T extends Partial<Ticket>>(t: T, rate: number): T {
+  const from = foreignCurrency(t);
+  if (!from) return t;
   return {
     ...t,
-    amount: r2((t.amount ?? 0) * USD_TO_AED),
-    totalDoc: t.totalDoc == null ? t.totalDoc : r2(t.totalDoc * USD_TO_AED),
-    commission: t.commission == null ? t.commission : r2(t.commission * USD_TO_AED),
+    amount: r2((t.amount ?? 0) * rate),
+    totalDoc: t.totalDoc == null ? t.totalDoc : r2(t.totalDoc * rate),
+    commission: t.commission == null ? t.commission : r2(t.commission * rate),
     currency: 'AED',
-    originalCurrency: 'USD',
+    originalCurrency: from,
     originalAmount: t.amount ?? 0,
-    fxRate: USD_TO_AED,
+    fxRate: rate,
   };
+}
+
+/** The ticket in dirhams, when it was in dollars. Anything else unchanged. */
+export function toDirhams<T extends Partial<Ticket>>(t: T): T {
+  return foreignCurrency(t) === 'USD' ? convertAt(t, USD_TO_AED) : t;
+}
+
+/**
+ * The ticket in dirhams, whatever foreign currency it was in. `rateFor`
+ * gives the dirhams to one unit of a currency on a day (fxRates.ts).
+ */
+export async function inDirhams<T extends Partial<Ticket>>(
+  t: T, rateFor: (currency: string, date: string) => Promise<number>,
+): Promise<T> {
+  const from = foreignCurrency(t);
+  if (!from) return t;
+  if (from === 'USD') return convertAt(t, USD_TO_AED);
+  return convertAt(t, await rateFor(from, t.date || new Date().toISOString().slice(0, 10)));
 }

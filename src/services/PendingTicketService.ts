@@ -4,6 +4,8 @@ import { PendingTicket, Ticket } from '../types';
 import { SupportedCurrency } from '../core/helpers/resolveCurrency';
 import { whyNotConfirmable, ticketFromPending } from '../core/helpers/pendingFromFindings';
 import { vendorCurrency } from '../core/helpers/sourceCurrency';
+import { inDirhams } from '../core/helpers/toDirhams';
+import { rateToDirhams } from './fxRates';
 
 type Row = {
   id: string;
@@ -256,7 +258,8 @@ export class PendingTicketService {
     const blocked = whyNotConfirmable(p);
     if (blocked) throw new Error(`${p.ticketNo || p.pnr}: ${blocked}`);
 
-    const ticket = ticketFromPending(p, ticketId, this.userId);
+    // Euros and any other foreign currency into dirhams at the day's rate.
+    const ticket = await inDirhams(ticketFromPending(p, ticketId, this.userId), rateToDirhams);
 
     const { data: claimed, error } = await supabase.from('pending_tickets').update({
       state: 'CONFIRMED',

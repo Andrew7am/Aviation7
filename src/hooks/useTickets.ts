@@ -1,6 +1,8 @@
 import { useState, useEffect, useRef } from 'react';
 import { Ticket } from '../types';
 import { TicketService } from '../services/TicketService';
+import { inDirhams } from '../core/helpers/toDirhams';
+import { rateToDirhams } from '../services/fxRates';
 import { applyTicketChanges, type TicketChange } from '../core/helpers/applyTicketChanges';
 import { detectDuplicates, mergeImported } from '../core/ImportEngine';
 
@@ -56,9 +58,12 @@ export function useTickets(userId: string) {
     await svc.delete(id);
   };
 
-  const addManualTicket = async (ticket: Ticket) => {
+  /** Any foreign currency goes in as dirhams, its own figure kept (toDirhams.ts). */
+  const addManualTicket = async (entered: Ticket) => {
+    const ticket = await inDirhams(entered, rateToDirhams);
     setTickets(prev => detectDuplicates([...prev, ticket]));
     await svc.addManual(ticket);
+    return ticket;
   };
 
   /**

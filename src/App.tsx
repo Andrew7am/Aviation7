@@ -553,8 +553,7 @@ function MainApp({ user }: { user: User }) {
     findings = findings.filter(f => !voided.has((f.serial || '').replace(/\D/g, '').slice(-10)));
     const plan = planSheetAdd(findings, { newId: uuidv4, userId: user.id, tickets });
     for (const p of plan.ready) {
-      const t = ticketFromPending(p, uuidv4(), user.id);
-      await addManualTicket(t);
+      const t = await addManualTicket(ticketFromPending(p, uuidv4(), user.id));
       importSvc.audit('MANUAL_ENTRY', t.ticketNo,
         `Recorded from the team sheet — ${t.source} ${t.amount} ${t.currency}`
         + `${t.reqNum ? ` (req ${t.reqNum})` : ''}`);
@@ -584,8 +583,7 @@ function MainApp({ user }: { user: User }) {
     if (voided.has((p.ticketNo || '').replace(/\D/g, '').slice(-10))) throw new Error('Voided at the supplier - nothing to add.');
     const left = whyNotConfirmable(p);
     if (left) throw new Error(left);
-    const t = ticketFromPending(p, uuidv4(), user.id);
-    await addManualTicket(t);
+    const t = await addManualTicket(ticketFromPending(p, uuidv4(), user.id));
     importSvc.audit('MANUAL_ENTRY', t.ticketNo,
       `Recorded from the team sheet by hand — ${t.source} ${t.amount} ${t.currency}`
       + `${t.reqNum ? ` (req ${t.reqNum})` : ''}; the check had held it back: ${why}`);
@@ -603,8 +601,8 @@ function MainApp({ user }: { user: User }) {
     importSvc.audit('PENDING_REJECTED', id, why || 'No reason given');
   };
 
-  const handleAddManual = async (t: Ticket) => {
-    await addManualTicket(t);
+  const handleAddManual = async (entered: Ticket) => {
+    const t = await addManualTicket(entered);
     importSvc.audit('MANUAL_ENTRY', t.ticketNo, `Manual ${t.transactionType} — ${t.source} ${t.amount} ${t.currency}${t.reqNum ? ` (req ${t.reqNum})` : ''}`);
   };
   const handleDelete       = (id: string) => { if (confirm('Delete this ticket?')) { deleteTicket(id); importSvc.audit('DELETE', id, 'Ticket deleted'); } };
