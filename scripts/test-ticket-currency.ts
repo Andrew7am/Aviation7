@@ -72,10 +72,10 @@ await (async () => {
   check('the euros kept', [t.originalCurrency, t.originalAmount], ['EUR', 84.11]);
   check('never converted twice', (await inDirhams(t, rate)).amount, 359.43);
   check('dollars still at the peg, no rate asked', [(await inDirhams({ amount: 70, currency: 'USD' }, rate)).amount, asked.length], [256.9, 1]);
-  check('riyals and dirhams are home currencies', [foreignCurrency({ currency: 'SAR' }), foreignCurrency({ currency: 'aed' })], ['', '']);
+  check('riyals and dirhams are home currencies', [foreignCurrency({ currency: 'SAR' }), foreignCurrency({ currency: 'aed' as any })], ['', '']);
   // A vendor's ticket is in its vendor's currency: only the label was foreign.
   check('an RTS row labelled USD is not converted', foreignCurrency({ source: 'RTS', currency: 'USD' }), '');
-  check('an airline website purchase in pounds is', convertAt({ source: 'Airline Website', currency: 'GBP', amount: 10 }, 4.9).amount, 49);
+  check('an airline website purchase in pounds is', convertAt({ source: 'Airline Website', currency: 'GBP' as any, amount: 10 }, 4.9).amount, 49);
   let refused = '';
   try { await inDirhams(r, async () => { throw new Error('no rate'); }); } catch (e) { refused = String(e); }
   check('no rate, no ticket in euros', refused.includes('no rate'), true);

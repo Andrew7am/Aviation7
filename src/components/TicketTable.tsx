@@ -38,7 +38,7 @@ interface TicketTableProps {
   icon?: React.ReactNode;
   /** What the search box starts with - the ticket picked in the menu's search. */
   initialSearch?: string;
-  defaultFilter?: 'ALL' | 'NEED_REQ' | 'DUPLICATE' | 'ADJUSTED' | 'NO_DATE' | 'CHANGED' | 'UNCONFIRMED' | 'VOIDS' | 'FREE_REISSUE' | 'SPLIT_REQ';
+  defaultFilter?: 'ALL' | 'NEED_REQ' | 'DUPLICATE' | 'ADJUSTED' | 'NO_DATE' | 'CHANGED' | 'UNCONFIRMED' | 'VOIDS' | 'FREE_REISSUE' | 'SPLIT_REQ' | 'REFUNDS';
   /** Opens the table already narrowed to a closure state, so a view can be
    *  "the outstanding list" without the user having to find the dropdown. */
   defaultClosed?: 'ALL' | 'CLOSED' | 'NOT_CLOSED';
@@ -464,7 +464,7 @@ export const TicketTable: React.FC<TicketTableProps> = ({
   const [searchTerm, setSearchTerm]     = useState(initialSearch);
   const chainIdx = useMemo(() => chainIndex(exchanges), [exchanges]);
   const [filterMode, setFilterMode] =
-    useState<'ALL' | 'NEED_REQ' | 'DUPLICATE' | 'ADJUSTED' | 'NO_DATE' | 'CHANGED' | 'UNCONFIRMED' | 'VOIDS' | 'FREE_REISSUE' | 'SPLIT_REQ'>(defaultFilter);
+    useState<'ALL' | 'NEED_REQ' | 'DUPLICATE' | 'ADJUSTED' | 'NO_DATE' | 'CHANGED' | 'UNCONFIRMED' | 'VOIDS' | 'FREE_REISSUE' | 'SPLIT_REQ' | 'REFUNDS'>(defaultFilter);
   // Vendors are multi-select: comparing NSA against IATA, or a handful of
   // portals at once, is the normal reconciliation question. Empty = every
   // vendor, so the filter starts out of the way.
@@ -626,6 +626,7 @@ export const TicketTable: React.FC<TicketTableProps> = ({
       if (filterMode === 'VOIDS') return false;
       if (filterMode === 'FREE_REISSUE' && !isFreeReissue(t)) return false;
       if (filterMode === 'SPLIT_REQ' && !splitOf(t)) return false;
+      if (filterMode === 'REFUNDS' && kindOf(t) !== 'REFUND') return false;
       if (filterMode === 'NEED_REQ' && (t.reqNum || t.status === 'FUND')) return false;
       if (filterMode === 'DUPLICATE' && !t.isDuplicate) return false;
       if (filterMode === 'ADJUSTED' && t.adjustment == null) return false;
@@ -747,6 +748,7 @@ export const TicketTable: React.FC<TicketTableProps> = ({
     [filtered, voidShown, sortRows]);
   const isVoidLine = (t: Ticket) => t.id.startsWith('void:');
   const freeReissueCount = useMemo(() => tickets.filter(isFreeReissue).length, [tickets, isFreeReissue]);
+  const refundCount = useMemo(() => tickets.filter(t => kindOf(t) === 'REFUND').length, [tickets, kindOf]);
   const kindCounts = useMemo(() => {
     const c: Partial<Record<TicketKind, number>> = { VOID: voids.length };
     for (const t of tickets) { const k = kindOf(t); c[k] = (c[k] ?? 0) + 1; }
@@ -907,6 +909,7 @@ ${left} of another office ${left === 1 ? 'is' : 'are'} left as ${left === 1 ? 'i
       else if (filterMode === 'NO_DATE') parts.push('NoDate');
       else if (filterMode === 'CHANGED') parts.push('ChangedAfterClose');
       else if (filterMode === 'UNCONFIRMED') parts.push('Unconfirmed');
+      else if (filterMode === 'REFUNDS') parts.push('Refunds');
     }
     if (parts.length === 0) parts.push(sanitize(title));
     return parts.join('-');
@@ -1583,6 +1586,7 @@ ${left} of another office ${left === 1 ? 'is' : 'are'} left as ${left === 1 ? 'i
               : filterMode === 'NO_DATE' ? 'bg-red-50 text-red-600 border-red-200'
               : filterMode === 'CHANGED' ? 'bg-orange-50 text-orange-700 border-orange-200'
               : filterMode === 'UNCONFIRMED' ? 'bg-violet-50 text-violet-700 border-violet-200'
+              : filterMode === 'REFUNDS' ? 'bg-blue-50 text-blue-700 border-blue-200'
               : 'bg-white text-slate-500 border-slate-200'
             }`}
           >
@@ -1599,6 +1603,7 @@ ${left} of another office ${left === 1 ? 'is' : 'are'} left as ${left === 1 ? 'i
             )}
             {voids.length > 0 && <option value="VOIDS">Voids ({voids.length})</option>}
             {splitReq.size > 0 && <option value="SPLIT_REQ">Split requests ({splitReq.size})</option>}
+            {refundCount > 0 && <option value="REFUNDS">Refunds ({refundCount})</option>}
             {freeReissueCount > 0 && <option value="FREE_REISSUE">Free reissues ({freeReissueCount})</option>}
           </select>
 
