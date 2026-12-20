@@ -514,12 +514,13 @@ export const TicketTable: React.FC<TicketTableProps> = ({
   );
   /* The vendor list in two halves, riyals and dirhams (the user, 26 Nov
      2026): each vendor bills in one currency. Airline Website is listed with
-     the riyals (the user, 20 Dec 2026). */
+     the dirhams (the user, 20 Dec 2026). */
   const sourceGroups = useMemo(() => {
     const by = new Map<string, string[]>();
     for (const s of sources) {
-      // An airline's own site sits with the riyal vendors (the user, 20 Dec 2026).
-      const c = vendorCurrency(s) ?? 'SAR';
+      // An airline's own site sits with the dirham vendors: what it charged
+      // in a foreign currency goes into the books in dirhams (the user, 20 Dec 2026).
+      const c = vendorCurrency(s) ?? 'AED';
       by.set(c, [...(by.get(c) ?? []), s]);
     }
     return [...by].sort((a, b) => (a[0] === 'OWN' ? 1 : b[0] === 'OWN' ? -1 : byCurrencyOrder(a[0], b[0])))
