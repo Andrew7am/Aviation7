@@ -167,6 +167,10 @@ export function matchesSearch(haystack: string, term: string): boolean {
   const q = (term || '').trim().toLowerCase();
   if (!q) return true;
   if (haystack.toLowerCase().includes(q)) return true;
+  /* Spaces do not count (the user, 20 Dec 2026): "sa 993" finds SA993 and
+     "sa993" finds a field written "SA 993". */
+  const bare = q.replace(/\s+/g, '');
+  if (bare && haystack.toLowerCase().replace(/\s+/g, '').includes(bare)) return true;
   const k = searchSerial(term);
   return !!k && haystack.includes(k);
 }

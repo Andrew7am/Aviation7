@@ -513,12 +513,13 @@ export const TicketTable: React.FC<TicketTableProps> = ({
     [tickets]
   );
   /* The vendor list in two halves, riyals and dirhams (the user, 26 Nov
-     2026): each vendor bills in one currency. A purchase on an airline's own
-     site is in whatever the site charged, so it sits apart. */
+     2026): each vendor bills in one currency. Airline Website is listed with
+     the riyals (the user, 20 Dec 2026). */
   const sourceGroups = useMemo(() => {
     const by = new Map<string, string[]>();
     for (const s of sources) {
-      const c = vendorCurrency(s) ?? 'OWN';
+      // An airline's own site sits with the riyal vendors (the user, 20 Dec 2026).
+      const c = vendorCurrency(s) ?? 'SAR';
       by.set(c, [...(by.get(c) ?? []), s]);
     }
     return [...by].sort((a, b) => (a[0] === 'OWN' ? 1 : b[0] === 'OWN' ? -1 : byCurrencyOrder(a[0], b[0])))
@@ -602,7 +603,9 @@ export const TicketTable: React.FC<TicketTableProps> = ({
   const statusOf = useCallback((t: Ticket) => kindOf(t) === 'REISSUE' ? 'REISSUE' : t.status || '', [kindOf]);
 
   /** Every request number the ledger holds, as whole tokens. */
-  const reqTokens = useMemo(() => new Set(tickets.flatMap(t => reqTokensOf(t.reqNum || ''))), [tickets]);
+  /* "SA 993" and "SA993" are one request, in the field and in the search box. */
+  const reqTokensSpaced = (req: string) => reqTokensOf((req || '').replace(/([A-Za-z])\s+(\d)/g, '$1$2'));
+  const reqTokens = useMemo(() => new Set(tickets.flatMap(t => reqTokensSpaced(t.reqNum || ''))), [tickets]);
 
   const sortRows = useCallback((rows: Ticket[]) => {
     if (!sortKey) return rows;
@@ -689,8 +692,8 @@ export const TicketTable: React.FC<TicketTableProps> = ({
            as text, "UAEVP32" also found UAEVP322 and UAEVP329 - 47 rows of
            other requests in its list and in its exported total. Part of a
            number, or anything that is not a request, is searched as text. */
-        const asReq = searchTerm.trim().toUpperCase();
-        if (reqTokens.has(asReq)) return reqTokensOf(t.reqNum || '').includes(asReq);
+        const asReq = searchTerm.trim().toUpperCase().replace(/\s+/g, '');
+        if (reqTokens.has(asReq)) return reqTokensSpaced(t.reqNum || '').includes(asReq);
         // A refund is found by the ticket it refunds as well as by its own
         // number: searching the original should turn up what paid it back.
         const haystack = `${t.ticketNo} ${t.reqNum} ${vendorRef(t)} ${t.pnr} ${t.source} ${t.passengerName}`

@@ -36,5 +36,11 @@ for (const cell of ['256-8654543453', '2568654543453', '256 8654543453'])
   for (const q of ['256-8654543453', '2568654543453', '8654543453'])
     check(`"${q}" in "${cell}"`, matchesSearch(cell.replace(/\s+/g, ''), q) || matchesSearch(cell, q), true);
 
+console.log('\nD. Spaces do not count (20 Dec 2026)');
+check('"sa 993" finds SA993', matchesSearch('5512759931 SA993 NSA', 'sa 993'), true);
+check('"sa993" finds "SA 993"', matchesSearch('5512759931 SA 993 NSA', 'sa993'), true);
+check('"ksaml 2343" finds KSAML2343', matchesSearch(ours, 'ksaml 2343'), true);
+check('"sa 994" does not find SA993', matchesSearch('5512759931 SA993 NSA', 'sa 994'), false);
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed === 0 ? 0 : 1);
