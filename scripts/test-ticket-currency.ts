@@ -56,8 +56,12 @@ console.log('\n5. From their sheet into the books');
   const t = ticketFromPending(p, 'id', 'u');
   check('recorded in dirhams', [t.amount, t.currency], [256.9, 'AED']);
   check('saying it was 70 dollars', [t.originalCurrency, t.originalAmount], ['USD', 70]);
-  check('a riyal ticket goes in as riyals',
-        ticketFromPending({ ...p, amount: 1274, totalDoc: 1274, currency: 'SAR' }, 'id', 'u').currency, 'SAR');
+  // 2254611898, Pegasus on KSAML1533: 1,274 SAR on the airline's site (the user, 20 Dec 2026).
+  check('a riyal purchase on an airline\'s site goes in as dirhams at 1.02',
+        (({ amount, currency, originalCurrency, originalAmount }) => [amount, currency, originalCurrency, originalAmount])(
+          ticketFromPending({ ...p, amount: 1274, totalDoc: 1274, currency: 'SAR' }, 'id', 'u')), [1249.02, 'AED', 'SAR', 1274]);
+  check('a riyal vendor\'s ticket stays in riyals',
+        ticketFromPending({ ...p, source: 'NSA', amount: 1274, totalDoc: 1274, currency: 'SAR' }, 'id', 'u').currency, 'SAR');
 }
 
 console.log('\n6. Every foreign currency goes in as dirhams (15 Dec 2026)');

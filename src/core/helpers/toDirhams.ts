@@ -7,8 +7,8 @@
  * converted to dirhams.
  *
  * The dirham is pegged at 3.67 to the dollar, so that is the dollar's rate,
- * fixed. The euro is not pegged (4.27 dirhams in May 2026, 3.95 in
- * December), so a euro ticket is converted at its own day's rate: the ECB's
+ * fixed; a riyal bought on an airline's site is 1/1.02 dirhams. The euro is
+ * not pegged (4.27 dirhams in May 2026, 3.95 in December), so a euro ticket is converted at its own day's rate: the ECB's
  * euro-to-dollar rate that day, times 3.67 (fxRates.ts fetches it).
  *
  * The original is kept beside the converted figure. Their sheet and the
@@ -23,6 +23,10 @@ import type { Ticket } from '../../types';
 import { vendorCurrency } from './sourceCurrency';
 
 export const USD_TO_AED = 3.67;
+/** A riyal in dirhams, at the 1.02 riyals to the dirham the app adds them up
+ *  at everywhere else (the user, 20 Dec 2026). */
+export const SAR_TO_AED = Math.round((1 / 1.02) * 1e6) / 1e6; // AED_TO_SAR in sarTotal.ts
+const isWebsite = (source?: string | null) => /^\s*airline website\s*$/i.test(source || '');
 /** The currencies the books are kept in: never converted. */
 export const HOME_CURRENCIES = new Set(['SAR', 'AED']);
 
@@ -31,7 +35,12 @@ const r2 = (n: number) => Math.round(n * 100) / 100;
 /** The foreign currency a ticket still has to be converted from, or ''. */
 export function foreignCurrency(t: Partial<Ticket>): string {
   const cur = (t.currency || '').trim().toUpperCase();
-  if (!cur || HOME_CURRENCIES.has(cur) || t.originalCurrency) return '';
+  if (!cur || t.originalCurrency) return '';
+  // A riyal purchase on an airline's site goes in as dirhams too (the user,
+  // 20 Dec 2026: Airline Website is kept in dirhams); a riyal vendor's ticket
+  // stays in riyals.
+  if (cur === 'SAR' && isWebsite(t.source)) return 'SAR';
+  if (HOME_CURRENCIES.has(cur)) return '';
   // A vendor's ticket is in the vendor's currency whatever its label says:
   // its figure was never foreign, only the word beside it.
   if (vendorCurrency(t.source) !== null) return '';
@@ -56,7 +65,8 @@ export function convertAt<T extends Partial<Ticket>>(t: T, rate: number): T {
 
 /** The ticket in dirhams, when it was in dollars. Anything else unchanged. */
 export function toDirhams<T extends Partial<Ticket>>(t: T): T {
-  return foreignCurrency(t) === 'USD' ? convertAt(t, USD_TO_AED) : t;
+  const from = foreignCurrency(t);
+  return from === 'USD' ? convertAt(t, USD_TO_AED) : from === 'SAR' ? convertAt(t, SAR_TO_AED) : t;
 }
 
 /**
@@ -69,5 +79,6 @@ export async function inDirhams<T extends Partial<Ticket>>(
   const from = foreignCurrency(t);
   if (!from) return t;
   if (from === 'USD') return convertAt(t, USD_TO_AED);
+  if (from === 'SAR') return convertAt(t, SAR_TO_AED);
   return convertAt(t, await rateFor(from, t.date || new Date().toISOString().slice(0, 10)));
 }

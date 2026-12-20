@@ -2002,6 +2002,9 @@ function secondCouponsIn(cell2) {
   return out;
 }
 
+// src/core/helpers/toDirhams.ts
+var SAR_TO_AED = Math.round(1 / 1.02 * 1e6) / 1e6;
+
 // src/core/helpers/pendingFromFindings.ts
 var PROPOSABLE = /* @__PURE__ */ new Set(["NOT_IN_LEDGER", "REFUND_NOT_IN_LEDGER", "REISSUE_NO_CHARGE"]);
 function dedupeKey(origin, serial3, pnr, verdict) {
