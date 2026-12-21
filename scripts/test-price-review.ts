@@ -72,6 +72,16 @@ check('gave back less: the rest is ours', ref(750, 800), [['REFUND_KEPT', 800, 7
 check('gave back more: a loss', ref(850, 800), [['REFUND_ABOVE', 800, 850, -50, '']]);
 check('no Refund Amount on their sheet', ref(null, 800).map(x => [x[0], x[4]]), [['NOT_COMPARED', 'No Refund Amount on their sheet']]);
 check('not refunded to us yet', ref(800, null).map(x => [x[0], x[4]]), [['NOT_COMPARED', 'Refund not in our books yet']]);
+// 4862479143 on KSAML2533 (21 Dec 2026): no Refund Amount, but the row's Net Cost is exactly what came back.
+{
+  const nc = (net: number, back: number, sold = 0) => priceReview(
+    [row({ record_id: 'x', status: 'Cancelled/Refunded', net_cost: net, refund_amount: null })],
+    [tk({ amount: sold, commission: 0 }), tk({ id: 'r', amount: -back, commission: 0, status: 'REFUND' })])
+    .filter(l => l.kind === 'REFUND').map(l => [l.result, l.toOps]);
+  check('Net Cost equal to our refund is the refund', nc(448.5, 448.5), [['REFUND_SAME', 448.5]]);
+  check('a Net Cost that is also the sale is still not read as the refund', nc(800, 800, 800), [['NOT_COMPARED', 0]]);
+  check('a Net Cost that is not our refund is not read as it', nc(251, 305.9), [['NOT_COMPARED', 0]]);
+}
 
 console.log('\n5. Totals add up');
 const lines = priceReview([

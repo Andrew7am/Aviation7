@@ -113,8 +113,28 @@ export function aviationProfit(rows: ProfitSheetRow[], ledger: Ticket[], from = 
   /* A refund on a row of its own beside the Issued row is only the refund;
      the row itself turned to a refund is the sale as well. */
   const onSaleRows = new Set(rows.filter(r => isSale(r) && (r.net_cost ?? 0) > 0).flatMap(docsOf));
+  /* What our books got back for a document: a refund row with no Refund
+     Amount whose Net Cost is exactly this is the refund written in the other
+     column, not the sale (4862479143 on KSAML2533, 448.50, 21 Dec 2026). */
+  /* Only when it cannot be the sale: a full refund of a ticket sold at the same
+     figure is the sale turned refunded, as before. */
+  const ourBack = new Map<string, number>(), ourSold = new Map<string, number>();
+  for (const t of ledger) {
+    const k = ticketMatchKey(t.ticketNo || '');
+    if (!k) continue;
+    // Kept per currency: the rule only reads a figure in the currency we hold.
+    const m = (t.amount || 0) < 0 ? ourBack : ourSold, key = `${k}|${(t.currency || '').toUpperCase()}`;
+    m.set(key, (m.get(key) ?? 0) + Math.abs(t.amount || 0));
+  }
+  const near = (a: number, b: number) => Math.abs(a - b) <= Math.max(0.5, b * 0.005);
+  const refundInNetCost = (r: ProfitSheetRow) => r.refund_amount == null && (r.net_cost ?? 0) > 0 && (() => {
+    const cur = (r.currency || '').toUpperCase();
+    const back = docsOf(r).reduce((n, d) => n + (ourBack.get(`${d}|${cur}`) ?? 0), 0);
+    const sold = docsOf(r).reduce((n, d) => n + (ourSold.get(`${d}|${cur}`) ?? 0), 0);
+    return back > 0 && near(r.net_cost ?? 0, back) && !near(r.net_cost ?? 0, sold);
+  })();
   const refundedSale = (r: ProfitSheetRow) => !!opts.refunded && /cancel|refund/i.test(r.status || '')
-    && docsOf(r).length > 0 && !docsOf(r).some(d => onSaleRows.has(d));
+    && docsOf(r).length > 0 && !docsOf(r).some(d => onSaleRows.has(d)) && !refundInNetCost(r);
   const priced = rows.filter(r => (isSale(r) || refundedSale(r)) && (r.net_cost ?? 0) > 0)
     .filter(r => { const d = riyadhDay(r.issued_at); return d >= from && (!to || d <= to); });
 

@@ -251,7 +251,7 @@ export function priceReview(rows: ProfitSheetRow[], ledger: Ticket[], opts: Pric
     const first = g[0], docs = k.split('/');
     if (!inScope(first.req_num, docs)) continue;
     const currency = (first.currency || '').toUpperCase();
-    const given = g.some(r => r.refund_amount != null) ? r2(g.reduce((n, r) => n + (r.refund_amount ?? 0), 0)) : null;
+    let given = g.some(r => r.refund_amount != null) ? r2(g.reduce((n, r) => n + (r.refund_amount ?? 0), 0)) : null;
     const ours = [...new Map(docs.flatMap(d => byDoc.get(d) ?? []).map(t => [t.id, t])).values()].filter(t => (t.amount || 0) < 0 && !isHiddenProfit(t));
     const parts = ours.map(t => ourPart(t, currency));
     let back = 0, recalled = 0, converted = false, ok = true;
@@ -263,6 +263,17 @@ export function priceReview(rows: ProfitSheetRow[], ledger: Ticket[], opts: Pric
          as a negative figure: our commission goes down by it. */
       recalled += Math.abs((cur === currency ? t.commission : toCurrency(t.commission || 0, cur, currency)) || 0);
       back += v; if (cur !== currency) converted = true;
+    }
+    /* No Refund Amount, but the row's Net Cost is exactly what the supplier
+       gave us back: that is the refund, written in the other column
+       (4862479143 on KSAML2533, 448.50, the user, 21 Dec 2026). Only when the
+       two agree - a refund row's Net Cost is often the fee kept instead. */
+    if (given === null && ok && ours.length && !converted) {
+      const nc = r2(g.reduce((n, r) => n + (Number(r.net_cost) || 0), 0));
+      const sold = docs.flatMap(d => byDoc.get(d) ?? []).filter(t => (t.amount || 0) >= 0).reduce((n, t) => n + (t.amount || 0), 0);
+      const near = (a: number, b: number) => Math.abs(a - b) <= Math.max(0.5, Math.abs(b) * 0.005);
+      // Not when it is also the sale's figure: then the row is the sale turned refunded.
+      if (nc > 0 && near(nc, r2(back)) && !near(nc, sold)) given = nc;
     }
     const base = { key: `REFUND|${g.map(r => r.record_id).join('+')}`, kind: 'REFUND' as const, req: first.req_num,
       early: riyadhDay(first.issued_at) < PROFIT_FROM,

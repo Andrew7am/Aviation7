@@ -41,6 +41,17 @@ const keysOf = (r: any) => {
 };
 const saleKeys = new Set(at.filter((r: any) => /^(issued|reissue)$/i.test(r.status.trim()) && (r.net_cost ?? 0) > 0).flatMap(keysOf));
 const byId = new Map(at.map((r: any) => [r.record_id, r]));
+/* A refund row with no Refund Amount whose Net Cost is what our books got back
+   is that refund, written in the other column (4862479143, 21 Dec 2026). */
+const ourBack: Record<string, number> = {}, ourSold: Record<string, number> = {};
+for (const t of ledger) { const k = ticketMatchKey(t.ticketNo || ''); if (!k) continue; const m = t.amount < 0 ? ourBack : ourSold; const kk = `${k}|${String(t.currency || '').toUpperCase()}`; m[kk] = (m[kk] ?? 0) + Math.abs(t.amount); }
+const near = (a: number, b: number) => Math.abs(a - b) <= Math.max(0.5, b * 0.005);
+const refundInNetCost = (r: any) => r.refund_amount == null && (r.net_cost ?? 0) > 0 && /cancel|refund/i.test(r.status) && (() => {
+  const cur = String(r.currency || '').toUpperCase();
+  const back = keysOf(r).reduce((n: number, k: string) => n + (ourBack[`${k}|${cur}`] ?? 0), 0);
+  const sold = keysOf(r).reduce((n: number, k: string) => n + (ourSold[`${k}|${cur}`] ?? 0), 0);
+  return back > 0 && near(r.net_cost, back) && !near(r.net_cost, sold);
+})();
 const add = (m: Record<string, number>, k: string, v: number) => { m[k] = r2((m[k] ?? 0) + v); };
 
 const reqs = process.argv[2] ? process.argv[2].split(',') : [...new Set(at.flatMap((r: any) => reqTokensOf(r.req_num)))].sort();
@@ -53,6 +64,7 @@ for (const req of reqs) {
     if (!reqTokensOf(r.req_num).includes(req) || /hold/i.test(r.status) || (/void/i.test(r.status) && !r.refund_amount)) continue;
     const cur = r.currency.toUpperCase();
     const restated = /void/i.test(r.status) || (/cancel|refund/i.test(r.status) && keysOf(r).some((k: string) => saleKeys.has(k)));
+    if (refundInNetCost(r)) { add(sheet, cur, -(r.net_cost ?? 0)); continue; }
     add(sheet, cur, (restated ? 0 : r.net_cost ?? 0) - (r.refund_amount ?? 0));
   }
   // The review's charge with its moves undone: currency written wrong, dollars into dirhams, per ticket.

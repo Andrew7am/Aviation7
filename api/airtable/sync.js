@@ -2693,7 +2693,21 @@ function aviationProfit(rows, ledger, from = PROFIT_FROM, to = "", voided = [], 
   const docsOf = (r) => [...new Set([...r.serials, ...teamSerials(r.emd || "").map((x) => x.serial)].map(ticketMatchKey).filter((k) => k && (!isBookingRef(k) || ourNos.has(k))))];
   const isSale = (r) => /^(issued|reissue)$/i.test((r.status || "").trim());
   const onSaleRows = new Set(rows.filter((r) => isSale(r) && (r.net_cost ?? 0) > 0).flatMap(docsOf));
-  const refundedSale = (r) => !!opts.refunded && /cancel|refund/i.test(r.status || "") && docsOf(r).length > 0 && !docsOf(r).some((d) => onSaleRows.has(d));
+  const ourBack = /* @__PURE__ */ new Map(), ourSold = /* @__PURE__ */ new Map();
+  for (const t of ledger) {
+    const k = ticketMatchKey(t.ticketNo || "");
+    if (!k) continue;
+    const m = (t.amount || 0) < 0 ? ourBack : ourSold, key = `${k}|${(t.currency || "").toUpperCase()}`;
+    m.set(key, (m.get(key) ?? 0) + Math.abs(t.amount || 0));
+  }
+  const near = (a, b) => Math.abs(a - b) <= Math.max(0.5, b * 5e-3);
+  const refundInNetCost = (r) => r.refund_amount == null && (r.net_cost ?? 0) > 0 && (() => {
+    const cur = (r.currency || "").toUpperCase();
+    const back = docsOf(r).reduce((n, d) => n + (ourBack.get(`${d}|${cur}`) ?? 0), 0);
+    const sold = docsOf(r).reduce((n, d) => n + (ourSold.get(`${d}|${cur}`) ?? 0), 0);
+    return back > 0 && near(r.net_cost ?? 0, back) && !near(r.net_cost ?? 0, sold);
+  })();
+  const refundedSale = (r) => !!opts.refunded && /cancel|refund/i.test(r.status || "") && docsOf(r).length > 0 && !docsOf(r).some((d) => onSaleRows.has(d)) && !refundInNetCost(r);
   const priced = rows.filter((r) => (isSale(r) || refundedSale(r)) && (r.net_cost ?? 0) > 0).filter((r) => {
     const d = riyadhDay(r.issued_at);
     return d >= from && (!to || d <= to);
@@ -3032,7 +3046,7 @@ function priceReview(rows, ledger, opts = {}) {
     const first2 = g[0], docs = k.split("/");
     if (!inScope(first2.req_num, docs)) continue;
     const currency = (first2.currency || "").toUpperCase();
-    const given = g.some((r) => r.refund_amount != null) ? r22(g.reduce((n, r) => n + (r.refund_amount ?? 0), 0)) : null;
+    let given = g.some((r) => r.refund_amount != null) ? r22(g.reduce((n, r) => n + (r.refund_amount ?? 0), 0)) : null;
     const ours = [...new Map(docs.flatMap((d) => byDoc.get(d) ?? []).map((t) => [t.id, t])).values()].filter((t) => (t.amount || 0) < 0 && !isHiddenProfit(t));
     const parts = ours.map((t) => ourPart(t, currency));
     let back = 0, recalled = 0, converted = false, ok = true;
@@ -3046,6 +3060,12 @@ function priceReview(rows, ledger, opts = {}) {
       recalled += Math.abs((cur === currency ? t.commission : toCurrency(t.commission || 0, cur, currency)) || 0);
       back += v;
       if (cur !== currency) converted = true;
+    }
+    if (given === null && ok && ours.length && !converted) {
+      const nc = r22(g.reduce((n, r) => n + (Number(r.net_cost) || 0), 0));
+      const sold = docs.flatMap((d) => byDoc.get(d) ?? []).filter((t) => (t.amount || 0) >= 0).reduce((n, t) => n + (t.amount || 0), 0);
+      const near = (a, b) => Math.abs(a - b) <= Math.max(0.5, Math.abs(b) * 5e-3);
+      if (nc > 0 && near(nc, r22(back)) && !near(nc, sold)) given = nc;
     }
     const base = {
       key: `REFUND|${g.map((r) => r.record_id).join("+")}`,
