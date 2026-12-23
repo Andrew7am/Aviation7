@@ -18,6 +18,7 @@ import { dirname } from 'path';
 export const FUNCTIONS: Record<string, string> = {
   'api/airtable/sync.js': 'functions/airtable/sync.ts',
   'api/ai/analyze-report.js': 'functions/ai/analyze-report.ts',
+  'api/operations/check.js': 'functions/operations/check.ts',
 };
 
 export async function bundle(entry: string): Promise<string> {

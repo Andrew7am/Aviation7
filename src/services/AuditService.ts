@@ -45,11 +45,12 @@ const rowToAudit = (r: AuditRow): AuditRecord => ({
 /**
  * Who may do what (0049, 9 Nov 2026). Accountants and the aviation team read;
  * the admin also writes. A new account is 'pending' and reads nothing until
- * an admin gives it a role - operations are not to see real costs at all.
+ * an admin gives it a role - operations are not to see real costs at all:
+ * their role opens one page, which the server answers (0055, 23 Dec 2026).
  */
-export type Role = 'admin' | 'accountant' | 'aviation' | 'pending';
-export const ROLES: Role[] = ['admin', 'accountant', 'aviation', 'pending'];
-export const ROLE_LABEL: Record<Role, string> = { admin: 'Admin', accountant: 'Accountant', aviation: 'Aviation team', pending: 'No access' };
+export type Role = 'admin' | 'accountant' | 'aviation' | 'operations' | 'pending';
+export const ROLES: Role[] = ['admin', 'accountant', 'aviation', 'operations', 'pending'];
+export const ROLE_LABEL: Record<Role, string> = { admin: 'Admin', accountant: 'Accountant', aviation: 'Aviation team', operations: 'Operations (sheet total only)', pending: 'No access' };
 /* 'member' is the role before 0049 split it; until that migration is applied
    a member still reads, as it always has. */
 export const canRead = (r: Role | 'member' | null | undefined) => r === 'admin' || r === 'accountant' || r === 'aviation' || r === 'member';

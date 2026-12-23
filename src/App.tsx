@@ -28,6 +28,8 @@ const Requests        = React.lazy(() => import('./components/Requests').then(m 
 const ImportData      = React.lazy(() => import('./components/ImportData').then(m => ({ default: m.ImportData })));
 const AirtablePage = React.lazy(() => import('./components/AirtablePage').then(m => ({ default: m.AirtablePage })));
 const TeamSheetCheck  = React.lazy(() => import('./components/TeamSheetCheck').then(m => ({ default: m.TeamSheetCheck })));
+const OperationsSheet = React.lazy(() => import('./components/OperationsSheet').then(m => ({ default: m.OperationsSheet })));
+const OperationsApp   = React.lazy(() => import('./components/OperationsSheet').then(m => ({ default: m.OperationsApp })));
 const Companies       = React.lazy(() => import('./components/Companies').then(m => ({ default: m.Companies })));
 const PendingReview   = React.lazy(() => import('./components/PendingReview').then(m => ({ default: m.PendingReview })));
 const VendorBalances  = React.lazy(() => import('./components/VendorBalances').then(m => ({ default: m.VendorBalances })));
@@ -98,7 +100,7 @@ import { RequestAlertBanner, type RequestAlert } from './components/RequestAlert
 import { ImportService, ImportRecord } from './services/ImportService';
 import {
   LayoutDashboard, List, AlertTriangle, Upload, Wallet, BarChart2, History,
-  ShieldCheck, Circle, Settings as SettingsIcon, FileText, FolderOpen, FileSearch, ClipboardCheck, Receipt, Ban, FileWarning, Table2, Building2, ScrollText } from 'lucide-react';
+  ShieldCheck, Circle, Settings as SettingsIcon, FileText, FolderOpen, FileSearch, FileSpreadsheet, ClipboardCheck, Receipt, Ban, FileWarning, Table2, Building2, ScrollText } from 'lucide-react';
 import type { User } from '@supabase/supabase-js';
 
 const LOW_PCT = 0.2;
@@ -758,6 +760,7 @@ function MainApp({ user }: { user: User }) {
     { id: 'notclosed', group: 'Ledger', label: 'Not Closed',      icon: <Circle className="w-4 h-4" />, badge: notClosedCount || undefined, badgeColor: 'amber' },
     ...(isAdmin ? [{ id: 'import' as ViewState, group: 'Imports & checks', label: 'Import Data', icon: <Upload className="w-4 h-4" /> }] : []),
     { id: 'teamsheet', group: 'Imports & checks', label: 'Team Sheet Check', icon: <FileSearch className="w-4 h-4" /> },
+    { id: 'opssheet', group: 'Imports & checks', label: 'Operations Sheet', icon: <FileSpreadsheet className="w-4 h-4" /> },
     { id: 'airtable', group: 'Imports & checks',  label: 'Airtable',        icon: <Table2 className="w-4 h-4" />, badge: atNotices.filter(n => n.state === 'OPEN' && NEEDS_APPROVAL.has(n.kind)).length || undefined, badgeColor: 'red' },
     { id: 'review', group: 'Imports & checks',    label: 'To Review',        icon: <ClipboardCheck className="w-4 h-4" />,
       badge: pendingCount || undefined, badgeColor: 'amber' },
@@ -880,6 +883,7 @@ function MainApp({ user }: { user: User }) {
         <TaxInvoices tickets={tickets} invoices={taxInvoices}
           {...(isAdmin ? { onUpload: uploadTaxInvoices, onDelete: removeTaxInvoice } : {})} />
       )}
+      {view === 'opssheet'  && <OperationsSheet />}
       {view === 'voids'     && <Voids voids={voids} tickets={tickets} />}
       {view === 'adms'      && <Adms tickets={tickets} />}
       {view === 'reports'   && <Reports tickets={tickets} vendorBalances={vendorBalancesLive} topUps={topUps} />}
@@ -894,13 +898,14 @@ function MainApp({ user }: { user: User }) {
   );
 }
 
-/* Nothing of the books is loaded for an account without a role: operations
-   and new sign-ups get this page and no data (0049 enforces the same in the
-   database). */
+/* Nothing of the books is loaded for an account without a role: a new sign-up
+   gets this page and no data. Operations get their sheet's total and nothing
+   else (0055). The database enforces both (0049). */
 function AccessGate({ user }: { user: User }) {
   const [role, setRole] = useState<Role | null>(null);
   React.useEffect(() => { AuditService.myRole().then(setRole).catch(() => setRole('pending')); }, [user.id]);
   if (role === null) return <div className="min-h-screen flex items-center justify-center text-sm text-slate-400">Loading…</div>;
+  if (role === 'operations') return <React.Suspense fallback={<Loading />}><OperationsApp email={user.email ?? ''} /></React.Suspense>;
   if (!canRead(role)) return (
     <div className="min-h-screen flex items-center justify-center bg-slate-50 p-6">
       <div className="max-w-sm w-full bg-white border border-slate-200 rounded-xl p-6 text-center">

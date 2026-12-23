@@ -22,6 +22,7 @@ const ACTION_COLORS: Record<string, string> = {
   TOPUP:         'bg-emerald-100 text-emerald-700',
   EDIT_TOPUP:    'bg-amber-100 text-amber-700',
   EDIT_SETTINGS: 'bg-amber-100 text-amber-700',
+  OPS_SHEET_CHECK: 'bg-orange-100 text-orange-700',
 };
 
 /** A single entity reads as itself; a list of them reads as a count. */
@@ -372,7 +373,7 @@ export const ActivityLog: React.FC<{
             </tbody>
           </table>
           <p className="px-4 py-3 text-mini text-slate-400 font-mono border-t border-slate-100">
-            Everyone who signs in can view and edit the tickets. Only admins see this screen.
+            Accountants and the aviation team read the books; operations open their sheet total only. Only admins edit, and only admins see this screen.
           </p>
         </div>
       )}

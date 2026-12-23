@@ -10,6 +10,9 @@
   "functions": {
     "api/airtable/sync.js": {
       "maxDuration": 60
+    },
+    "api/operations/check.js": {
+      "maxDuration": 60
     }
   }
 }

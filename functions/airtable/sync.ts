@@ -8,6 +8,7 @@ import { createClient } from '@supabase/supabase-js';
 import { syncAirtable } from '../../src/server/airtableSync';
 import { AIRTABLE_API_ON } from '../../src/core/integrations/airtable';
 import { checkRequestAlerts } from '../../src/server/requestAlerts';
+import { callerOf, READERS } from '../../src/server/access';
 
 export const config = { maxDuration: 60 };
 
@@ -24,15 +25,13 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     return;
   }
 
-  // The scheduler's secret, or a signed-in user of the app.
+  // The scheduler's secret, or an account that reads the books. Being signed
+  // in is not enough: operations have accounts too (23 Dec 2026).
   const given = String(req.headers['x-sync-secret'] || '');
   let allowed = given !== '' && given === secret;
   if (!allowed) {
-    const bearer = String(req.headers.authorization || '').replace(/^Bearer\s+/i, '');
-    if (bearer) {
-      const { data } = await createClient(supabaseUrl, serviceKey, { auth: { persistSession: false } }).auth.getUser(bearer);
-      allowed = !!data?.user;
-    }
+    const who = await callerOf(createClient(supabaseUrl, serviceKey, { auth: { persistSession: false } }), req.headers.authorization);
+    allowed = !!who && READERS.has(who.role);
   }
   if (!allowed) { res.status(401).json({ error: 'Not allowed' }); return; }
 

@@ -88,7 +88,7 @@ export interface Ticket {
   fxRate?: number;
 }
 
-export type ViewState = 'dashboard' | 'tickets' | 'companies' | 'requests' | 'missing' | 'notclosed' | 'import' | 'teamsheet' | 'airtable' | 'review' | 'vendors' | 'statements' | 'iatastatement' | 'taxinvoices' | 'voids' | 'adms' | 'reports' | 'history' | 'activity' | 'settings' | 'profit';
+export type ViewState = 'dashboard' | 'tickets' | 'companies' | 'requests' | 'missing' | 'notclosed' | 'import' | 'teamsheet' | 'airtable' | 'review' | 'vendors' | 'statements' | 'iatastatement' | 'taxinvoices' | 'voids' | 'adms' | 'reports' | 'history' | 'activity' | 'settings' | 'profit' | 'opssheet';
 
 /**
  * A vendor's own account of a period, as their statement prints it.

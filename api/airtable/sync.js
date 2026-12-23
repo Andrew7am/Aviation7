@@ -4074,6 +4074,18 @@ async function checkRequestAlerts(db, mail) {
   return out;
 }
 
+// src/server/access.ts
+var READERS = /* @__PURE__ */ new Set(["admin", "accountant", "aviation"]);
+async function callerOf(db, authorization) {
+  const bearer = String(authorization || "").replace(/^Bearer\s+/i, "").trim();
+  if (!bearer) return null;
+  const { data } = await db.auth.getUser(bearer);
+  if (!data?.user) return null;
+  const { data: row, error } = await db.from("app_users").select("role").eq("id", data.user.id).maybeSingle();
+  if (error || !row) return null;
+  return { id: data.user.id, email: data.user.email ?? "", role: String(row.role) };
+}
+
 // functions/airtable/sync.ts
 var config = { maxDuration: 60 };
 async function handler(req, res) {
@@ -4092,11 +4104,8 @@ async function handler(req, res) {
   const given = String(req.headers["x-sync-secret"] || "");
   let allowed = given !== "" && given === secret;
   if (!allowed) {
-    const bearer = String(req.headers.authorization || "").replace(/^Bearer\s+/i, "");
-    if (bearer) {
-      const { data } = await createClient2(supabaseUrl, serviceKey, { auth: { persistSession: false } }).auth.getUser(bearer);
-      allowed = !!data?.user;
-    }
+    const who = await callerOf(createClient2(supabaseUrl, serviceKey, { auth: { persistSession: false } }), req.headers.authorization);
+    allowed = !!who && READERS.has(who.role);
   }
   if (!allowed) {
     res.status(401).json({ error: "Not allowed" });
