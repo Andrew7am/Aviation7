@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { PriceTotal } from './priceReview';
+import { AED_TO_SAR } from './homeCurrency';
 
 /**
  * A file in one figure, in riyals.
@@ -9,7 +10,7 @@ import type { PriceTotal } from './priceReview';
  * 2026) - their rate, not the 1.0211 peg. Shown beside each currency's own
  * figures, never in place of them, and only when asked for.
  */
-export const AED_TO_SAR = 1.02;
+export { AED_TO_SAR };
 /** A dollar left in dollars goes the way the file does: into dirhams at the
  *  3.6725 peg, then at 1.02 (the user, 26 Nov 2026). It was silently left out
  *  before (KSAML2771). The review turns their dollars into ours first, so this

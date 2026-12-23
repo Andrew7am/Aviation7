@@ -51,6 +51,41 @@ function ticketMatchKey(ticketNo) {
   return CONJUNCTION_FORM.test(s) && conj.ticketNo !== s ? conj.ticketNo : s;
 }
 
+// src/core/helpers/reqTokens.ts
+function reqTokensOf(req) {
+  return [...(req || "").toUpperCase().matchAll(/[A-Z]{2,6}\d{2,6}(?!\d)/g)].map((m) => m[0]);
+}
+
+// src/core/helpers/homeCurrency.ts
+var HOME_CURRENCIES = /* @__PURE__ */ new Set(["SAR", "AED"]);
+var AED_TO_SAR = 1.02;
+
+// src/core/helpers/toDirhams.ts
+var USD_TO_AED = 3.67;
+var SAR_TO_AED = Math.round(1 / 1.02 * 1e6) / 1e6;
+
+// src/core/helpers/fxLookup.ts
+var r6 = (n) => Math.round(n * 1e6) / 1e6;
+async function lookUpRate(db, currency, date) {
+  const cur = currency.trim().toUpperCase();
+  if (cur === "USD") return USD_TO_AED;
+  const day = (date || (/* @__PURE__ */ new Date()).toISOString()).slice(0, 10);
+  const { data: kept } = await db.from("fx_rates").select("usd_per_unit").eq("currency", cur).eq("rate_date", day).maybeSingle();
+  if (kept?.usd_per_unit) return r6(Number(kept.usd_per_unit) * USD_TO_AED);
+  let usd;
+  try {
+    const res = await fetch(`https://api.frankfurter.dev/v1/${day}?from=${encodeURIComponent(cur)}&to=USD`);
+    if (res.ok) usd = Number((await res.json())?.rates?.USD) || void 0;
+  } catch {
+  }
+  if (!usd) throw new Error(`Could not get the ${cur} rate for ${day} to put this ticket into dirhams. Try again in a moment.`);
+  await db.from("fx_rates").upsert(
+    { currency: cur, rate_date: day, usd_per_unit: usd },
+    { onConflict: "currency,rate_date", ignoreDuplicates: true }
+  );
+  return r6(usd * USD_TO_AED);
+}
+
 // src/core/helpers/operationsSheet.ts
 import Papa2 from "papaparse";
 
@@ -246,9 +281,6 @@ var TITLE = String.raw`MR|MRS|MS|MSTR|MISS|DR|PROF|INF|CHD`;
 var LEADING_TITLE = new RegExp(`^(?:${TITLE})\\.?\\s+`, "i");
 var TRAILING_TITLE = new RegExp(`\\s+(?:${TITLE})\\.?$`, "i");
 
-// src/core/helpers/toDirhams.ts
-var SAR_TO_AED = Math.round(1 / 1.02 * 1e6) / 1e6;
-
 // src/core/integrations/airtableRequests.ts
 var isFlyadealRow = (r) => /flyadeal/i.test(r.airline || "") || /^\s*f3\b/i.test(r.portal || "");
 var isFlyadealTicket = (source) => /flyadeal/i.test(source || "");
@@ -258,11 +290,6 @@ var isAirArabiaRow = (r) => /air\s*arabia/i.test(r.airline || "") || /air\s*arab
 var isAirArabiaTicket = (source) => /air\s*arabia/i.test(source || "");
 var pnrVendorOfRow = (r) => isFlyadealRow(r) ? "F3" : isFlydubaiRow(r) ? "FZ" : isAirArabiaRow(r) ? "G9" : "";
 var pnrVendorOfTicket = (source) => isFlyadealTicket(source) ? "F3" : isFlydubaiTicket(source) ? "FZ" : isAirArabiaTicket(source) ? "G9" : "";
-
-// src/core/helpers/reqTokens.ts
-function reqTokensOf(req) {
-  return [...(req || "").toUpperCase().matchAll(/[A-Z]{2,6}\d{2,6}(?!\d)/g)].map((m) => m[0]);
-}
 
 // src/core/helpers/aviationProfit.ts
 var ourPart = (t, fallback = "") => ({
@@ -820,6 +847,136 @@ function priceReview(rows, ledger, opts = {}) {
   return out.sort((a, b) => a.req.localeCompare(b.req) || a.issued.localeCompare(b.issued) || a.kind.localeCompare(b.kind));
 }
 
+// src/core/helpers/priceByName.ts
+var TITLES = /* @__PURE__ */ new Set(["MR", "MRS", "MS", "MISS", "MSTR", "MASTER", "DR", "CHD", "INF", "ADT", "ENG", "SR", "JR"]);
+var NO_NAME = "(no name)";
+var NOT_A_NAME = /^(client name not found|not found|n\/?a|none|-+|tbc|tba)$/i;
+function wordsOf(name) {
+  return (name || "").toUpperCase().replace(/[^A-Z؀-ۿ ]+/g, " ").split(/\s+/).map((w) => w.length >= 5 ? w.replace(/(ADT|CHD|INF)$/, "") : w).filter((w) => w && !TITLES.has(w));
+}
+function nameKey(name) {
+  return wordsOf(name).sort().join(" ");
+}
+function namesIn(cell) {
+  if (NOT_A_NAME.test((cell || "").trim())) return [];
+  return (cell || "").split(/\s*(?:[,;\n]|\s&\s|\sand\s)\s*/i).map((s) => s.trim()).filter((s) => wordsOf(s).length && !NOT_A_NAME.test(s));
+}
+function personWords(name) {
+  const m = /^\s*([^/]+)\/(.+)$/.exec(name || "");
+  const w = wordsOf(m ? `${m[2]} ${m[1]}` : name);
+  const out = [];
+  for (let i = 0; i < w.length; i++) out.push(/^(AL|EL)$/.test(w[i]) && w[i + 1] ? w[i] + w[++i] : w[i]);
+  return out;
+}
+var plainWord = (w) => w.replace(/^(AL|EL)(?=\w{3})/, "").replace(/(.)\1+/g, "$1");
+var consonants = (w) => w[0] + w.slice(1).replace(/[AEIOUYW]/g, "");
+function distance(a, b) {
+  const d = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = d[0];
+    d[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const cur = d[j];
+      d[j] = Math.min(d[j] + 1, d[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = cur;
+    }
+  }
+  return d[b.length];
+}
+function sameWord(a, b, first, last = false) {
+  if (a === b) return true;
+  const pa = plainWord(a), pb = plainWord(b);
+  if (pa === pb) return true;
+  const [s, l] = pa.length <= pb.length ? [pa, pb] : [pb, pa];
+  if (s.length === 1) return !first && !last && l.startsWith(s);
+  const [rs, rl] = a.length <= b.length ? [a, b] : [b, a];
+  if (rs.length >= (first ? 5 : last ? 3 : 2) && rl.startsWith(rs)) return true;
+  if (s.length < (first ? 5 : 4) && !(!first && rs.length >= 5)) return false;
+  const d = distance(s, l);
+  if (consonants(s) === consonants(l) && d <= (s.length >= 7 ? 2 : 1)) return true;
+  if (first) return false;
+  const raw = distance(rs, rl);
+  return s.length >= 5 && d <= 1 || rs.length >= 5 && raw <= 1 || s.length >= 9 && d <= 2;
+}
+function samePerson(a, b) {
+  if (!a.length || !b.length) return null;
+  const [s, l] = a.length <= b.length ? [a, b] : [b, a];
+  const used = new Array(l.length).fill(false);
+  const take = (w, isFirst, at, isLast = false) => {
+    for (let i = at ?? 0; i < (at === void 0 ? l.length : at + 1); i++) {
+      if (used[i]) continue;
+      for (let n = 1; n <= 3 && i + n <= l.length; n++) {
+        if (used.slice(i, i + n).some(Boolean)) break;
+        const run = l.slice(i, i + n).join("");
+        if (n === 1 ? sameWord(w, run, isFirst, isLast || i === l.length - 1) : w === run) {
+          for (let k = i; k < i + n; k++) used[k] = true;
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+  if (s.length === l.length && s.every((w, i) => take(w, i === 0, void 0, i === s.length - 1))) return "same";
+  used.fill(false);
+  if (!take(s[0], true, 0)) return null;
+  if (s.length === 1) return s.length === l.length ? "same" : "part";
+  const lastWord = s[s.length - 1];
+  const ends = [l.length - 1, l.length - 2, l.length - 3].filter((i) => i > 0 && !used.slice(i).some(Boolean));
+  const end = ends.find((i) => i === l.length - 1 ? sameWord(lastWord, l[i], false, true) : l.slice(i).join("") === lastWord);
+  if (end === void 0) return null;
+  for (let k = end; k < l.length; k++) used[k] = true;
+  if (s.slice(1, -1).every((w) => take(w, false))) return s.length === l.length ? "same" : "part";
+  return null;
+}
+function groupPeople(spellings, samePeople = []) {
+  const keys = [...spellings.keys()].filter((k) => k !== NO_NAME);
+  const wordsByKey = new Map(keys.map((k) => [k, personWords([...spellings.get(k)].sort((a, b) => personWords(b).length - personWords(a).length || b.length - a.length)[0])]));
+  const parent = new Map(keys.map((k) => [k, k]));
+  const rootOf = (k) => {
+    let r = k;
+    while (parent.get(r) !== r) r = parent.get(r);
+    return r;
+  };
+  const join = (a, b) => {
+    const ra = rootOf(a), rb = rootOf(b);
+    if (ra !== rb) parent.set(ra, rb);
+  };
+  for (let i = 0; i < keys.length; i++) for (let j = i + 1; j < keys.length; j++) {
+    const a = wordsByKey.get(keys[i]), b = wordsByKey.get(keys[j]);
+    if (a.length === b.length && samePerson(a, b) === "same") join(keys[i], keys[j]);
+  }
+  const longest = (r) => keys.filter((k) => rootOf(k) === r).map((k) => wordsByKey.get(k)).sort((a, b) => b.length - a.length || b.join("").length - a.join("").length)[0];
+  const byLength = [...keys].sort((a, b) => wordsByKey.get(b).length - wordsByKey.get(a).length);
+  for (let pass = 0; pass < 2; pass++) for (const k of byLength) {
+    const w = wordsByKey.get(k), mine = rootOf(k);
+    const fuller = new Set(keys.filter((o) => rootOf(o) !== mine && wordsByKey.get(o).length > w.length && samePerson(w, wordsByKey.get(o)) === "part").map(rootOf));
+    if (fuller.size === 1) {
+      const target = [...fuller][0];
+      if (longest(target).length > longest(mine).length) join(k, target);
+    }
+  }
+  for (const group of samePeople) {
+    const present = [...new Set(group.map(nameKey).filter((k) => parent.has(k)))];
+    for (const k of present.slice(1)) join(k, present[0]);
+  }
+  const written = /* @__PURE__ */ new Map();
+  for (const k of keys) {
+    const r = rootOf(k);
+    written.set(r, [...written.get(r) ?? [], ...spellings.get(k)]);
+  }
+  const shownAs = (r) => {
+    const plain = (s) => (s.includes("/") ? 2 : 0) + (/^(mr|mrs|ms|miss|dr)\b|\b(mr|mrs|ms|miss)$/i.test(s.trim()) ? 1 : 0);
+    const all2 = [...new Set(written.get(r) ?? [])].sort((a, b) => wordsOf(b).length - wordsOf(a).length || plain(a) - plain(b) || b.length - a.length);
+    const said = (s) => {
+      const m = /^\s*([^/]+)\/(.+)$/.exec(s);
+      return m ? wordsOf(`${m[2]} ${m[1]}`).join(" ") : s;
+    };
+    const first = all2[0] ?? NO_NAME;
+    return { name: said(first), alsoWritten: [...said(first) !== first ? [first] : [], ...all2.slice(1)] };
+  };
+  return { rootOf, shownAs };
+}
+
 // src/core/helpers/operationsSheet.ts
 var r23 = (n) => Math.round(n * 100) / 100;
 var NEEDED = ["Ticket Number", "Status", "Net Cost", "Refund Amount", "Total Cost with Currency"];
@@ -840,6 +997,46 @@ function readOpsSheet(csv) {
   }).filter((r) => r.ticket_cell || r.pnr || r.net_cost !== null);
   if (!rows.length) return { rows: [], problem: "That file has no tickets in it." };
   return { rows };
+}
+function toCurrency2(v, from, to) {
+  const f = (from || "").toUpperCase(), t = (to || "").toUpperCase();
+  if (f === t) return v;
+  return f === "AED" && t === "SAR" ? v * AED_TO_SAR : f === "SAR" && t === "AED" ? v / AED_TO_SAR : null;
+}
+var foreignOf = (r) => {
+  const cur = (r.currency || "").toUpperCase();
+  return !HOME_CURRENCIES.has(cur) && !isVoidRow(r) && !isHoldRow(r) && ((r.net_cost ?? 0) || (r.refund_amount ?? 0)) ? cur || "(none)" : "";
+};
+var withoutCurrency = (rows) => rows.filter((r) => foreignOf(r) === "(none)");
+async function foreignRates(rows, ledger, rateFor) {
+  const booked = new Map(ledger.filter((t) => t.fxRate && t.originalCurrency).map((t) => [`${ticketMatchKey(t.ticketNo || "")}|${t.originalCurrency.toUpperCase()}`, t.fxRate]));
+  const asked = /* @__PURE__ */ new Map(), out = /* @__PURE__ */ new Map();
+  for (const r of rows) {
+    const cur = foreignOf(r);
+    if (!cur) continue;
+    const ours = rowDocs(r).map((d) => booked.get(`${d}|${cur}`)).find(Boolean), day = riyadhDay(r.issued_at);
+    const key = `${cur}|${day}`;
+    if (!ours && !asked.has(key)) asked.set(key, rateFor(cur, day));
+    out.set(r.record_id, ours ?? await asked.get(key));
+  }
+  return out;
+}
+var inHomeCurrency = (rows, rates) => rows.map((r) => {
+  const k = rates.get(r.record_id), at = (v) => v === null ? null : r23(v * k);
+  return k ? { ...r, currency: "AED", net_cost: at(r.net_cost), refund_amount: at(r.refund_amount) } : r;
+});
+function inOurCurrency(rows, ledger) {
+  const held = /* @__PURE__ */ new Map();
+  for (const t of ledger) {
+    const k = ticketMatchKey(t.ticketNo || ""), cur = (t.currency || "").toUpperCase();
+    if (k && cur) held.set(k, (held.get(k) ?? /* @__PURE__ */ new Set()).add(cur));
+  }
+  return rows.map((r) => {
+    const curs = new Set(rowDocs(r).flatMap((d) => [...held.get(d) ?? []])), [to] = curs;
+    if (curs.size !== 1 || to === (r.currency || "").toUpperCase() || toCurrency2(1, r.currency, to) === null) return r;
+    const at = (v) => v === null ? null : r23(toCurrency2(v, r.currency, to));
+    return { ...r, currency: to, net_cost: at(r.net_cost), refund_amount: at(r.refund_amount) };
+  });
 }
 var isVoidRow = (r) => /void/i.test(r.status || "");
 var isHoldRow = (r) => /hold/i.test(r.status || "");
@@ -871,7 +1068,8 @@ function sheetMoney(rows) {
 }
 var judged = (l) => l.result === "CURRENCY_WRONG" ? l.asOurs ?? l.result : l.result;
 var idsOf = (key) => key.replace(/^(PRICE|REFUND|ROW)\|/, "").replace(/\|[A-Z]{3}$/, "").split("+");
-function withholdRows(rows, ledger, voided, changing = []) {
+function withholdRows(given, ledger, voided, changing = []) {
+  const rows = inOurCurrency(given, ledger);
   const byId = new Map(rows.map((r) => [r.record_id, r]));
   const byDoc = /* @__PURE__ */ new Map();
   for (const r of rows) for (const d of rowDocs(r)) byDoc.set(d, [...byDoc.get(d) ?? [], r]);
@@ -895,7 +1093,7 @@ function withholdRows(rows, ledger, voided, changing = []) {
       const held = l.kind === "SALE" && l.code === "AWAITING_SUPPLIER" ? [...new Set(rs.flatMap(rowDocs))].map((d) => cost.get(d)) : [];
       if (held.length && held.every((c) => c && c.cur === held[0].cur)) {
         const cur = held[0].cur, ours = r23(held.reduce((n, c) => n + c.v, 0));
-        const parts = rs.map((r) => toCurrency(r.net_cost ?? 0, r.currency || cur, cur));
+        const parts = rs.map((r) => toCurrency2(r.net_cost ?? 0, r.currency || cur, cur));
         const sheet2 = r23(parts.reduce((n, v) => n + (v ?? 0), 0));
         if (parts.every((v) => v !== null) && sheet2 < ours - PRICE_TOLERANCE) {
           add(rs, { currency: cur, sheet: sheet2, ours, why: "BELOW_COST" });
@@ -913,7 +1111,7 @@ function withholdRows(rows, ledger, voided, changing = []) {
     let sheet = l.toOps, low = j === "BELOW_NET";
     if (!low && (l.perTicket || l.writtenAs)) {
       const raw = r23(rs.reduce((n, r) => n + (r.net_cost ?? 0), 0));
-      const v = l.writtenAs ? toCurrency(raw, l.writtenAs, l.currency) : raw;
+      const v = l.writtenAs ? toCurrency2(raw, l.writtenAs, l.currency) : raw;
       if (v !== null && v < l.net - PRICE_TOLERANCE) {
         low = true;
         sheet = r23(v);
@@ -938,7 +1136,7 @@ function withholdRows(rows, ledger, voided, changing = []) {
     const held = k.split("+").map((d) => cost.get(d));
     if (!held.every((c) => c && c.cur === held[0].cur) || seeds.some((r) => rs.includes(r))) continue;
     const cur = held[0].cur, ours = r23(held.reduce((n, c) => n + c.v, 0));
-    const parts = rs.map((r) => toCurrency(r.net_cost ?? 0, r.currency || cur, cur));
+    const parts = rs.map((r) => toCurrency2(r.net_cost ?? 0, r.currency || cur, cur));
     const sheet = r23(parts.reduce((n, v) => n + (v ?? 0), 0));
     if (parts.every((v) => v !== null) && sheet < ours - PRICE_TOLERANCE) add(rs, { currency: cur, sheet, ours, why: "BELOW_COST" });
   }
@@ -955,39 +1153,61 @@ function withholdRows(rows, ledger, voided, changing = []) {
   }
   return { out, list, notCompared };
 }
-var ORDER = ["SAR", "AED", "USD", "EUR"];
+var ORDER = ["SAR", "AED"];
 var byCur = (a, b) => (ORDER.indexOf(a.currency) + 1 || 99) - (ORDER.indexOf(b.currency) + 1 || 99);
-function operationsResult(rows, out) {
-  const money = sheetMoney(rows);
+function operationsResult(written, out, rates = /* @__PURE__ */ new Map(), samePeople = []) {
+  const rows = inHomeCurrency(written, rates), money = sheetMoney(rows), asWritten = sheetMoney(written);
+  const curOf = new Map(written.map((r) => [r.record_id, (r.currency || "").toUpperCase()]));
   const counted = rows.filter((r) => !isVoidRow(r) && !isHoldRow(r));
   const shown = counted.filter((r) => !out.has(r.record_id));
+  const reqOf = (r) => r.req_num || "(no request)";
+  const count = (list) => new Set(list.flatMap(rowTickets)).size;
+  const whole = (r) => ({ row: r, part: 1, docs: rowTickets(r) });
   const add = (list) => {
     const m = /* @__PURE__ */ new Map();
-    for (const r of list) {
-      const cur = (r.currency || "").toUpperCase() || "(no currency)", x = money.get(r.record_id);
+    for (const { row, part, docs } of list) {
+      const cur = (row.currency || "").toUpperCase(), x = money.get(row.record_id);
+      if (!cur && !x.cost && !x.refund) continue;
       const t = m.get(cur) ?? { cost: 0, refund: 0, docs: /* @__PURE__ */ new Set() };
-      t.cost += x.cost;
-      t.refund += x.refund;
-      rowTickets(r).forEach((d) => t.docs.add(d));
+      t.cost += x.cost * part;
+      t.refund += x.refund * part;
+      docs.forEach((d) => t.docs.add(d));
       m.set(cur, t);
     }
-    return [...m].map(([currency, t]) => ({ currency, tickets: t.docs.size, cost: r23(t.cost), refund: r23(t.refund), total: r23(t.cost - t.refund) })).sort(byCur);
+    const totals = [...m].map(([currency, t]) => ({ currency, tickets: t.docs.size, cost: r23(t.cost), refund: r23(t.refund), total: r23(t.cost - t.refund) })).sort(byCur);
+    return { totals, sar: r23(totals.reduce((n, t) => n + (toCurrency2(t.total, t.currency, "SAR") ?? 0), 0)) };
   };
-  const reqs = [...new Set(counted.map((r) => r.req_num || "(no request)"))].sort();
-  const count = (list) => new Set(list.flatMap(rowTickets)).size;
+  const spellings = /* @__PURE__ */ new Map(), namesOf = /* @__PURE__ */ new Map();
+  for (const r of shown) {
+    const names = namesIn(r.client_name || "");
+    names.forEach((n) => {
+      const k = nameKey(n);
+      spellings.set(k, (spellings.get(k) ?? /* @__PURE__ */ new Set()).add(n.trim().replace(/\s+/g, " ")));
+    });
+    namesOf.set(r.record_id, names.length ? names.map(nameKey) : [NO_NAME]);
+  }
+  const { rootOf, shownAs } = groupPeople(spellings, samePeople);
+  const people = /* @__PURE__ */ new Map();
+  for (const r of shown) {
+    const keys = namesOf.get(r.record_id).map((k) => k === NO_NAME ? k : rootOf(k)), docs = rowTickets(r);
+    namesOf.set(r.record_id, [...new Set(keys)]);
+    keys.forEach((k, i) => people.set(k, [...people.get(k) ?? [], { row: r, part: 1 / keys.length, docs: docs.length === keys.length ? [docs[i]] : docs }]));
+  }
   const left = counted.filter((r) => out.has(r.record_id));
   return {
-    totals: add(shown),
-    requests: reqs.map((req) => ({
+    ...add(shown.map(whole)),
+    requests: [...new Set(counted.map(reqOf))].sort().map((req) => ({
       req,
-      totals: add(shown.filter((r) => (r.req_num || "(no request)") === req)),
-      withheld: count(left.filter((r) => (r.req_num || "(no request)") === req))
+      ...add(shown.filter((r) => reqOf(r) === req).map(whole)),
+      withheld: count(left.filter((r) => reqOf(r) === req))
     })),
+    names: [...people].map(([key, list]) => ({ key, ...key === NO_NAME ? { name: NO_NAME, alsoWritten: [] } : shownAs(key), ...add(list) })).sort((a, b) => (a.key === NO_NAME ? 1 : 0) - (b.key === NO_NAME ? 1 : 0) || a.name.localeCompare(b.name)),
     tickets: shown.map((r) => {
-      const x = money.get(r.record_id);
+      const x = money.get(r.record_id), w = asWritten.get(r.record_id);
       return {
         ticket: (r.ticket_cell || "").replace(/\s+/g, " ").trim() || r.pnr,
         passenger: r.client_name || "",
+        names: namesOf.get(r.record_id),
         req: r.req_num,
         status: r.status,
         issued: r.issued_text,
@@ -996,7 +1216,8 @@ function operationsResult(rows, out) {
         currency: (r.currency || "").toUpperCase(),
         cost: r23(x.cost),
         refund: r23(x.refund),
-        noRefundAmount: x.noRefundAmount
+        noRefundAmount: x.noRefundAmount,
+        ...rates.has(r.record_id) ? { written: { currency: curOf.get(r.record_id), cost: w.cost, refund: w.refund } } : {}
       };
     }),
     withheld: count(left),
@@ -1019,7 +1240,7 @@ async function all(page) {
     if (got.length < 1e3) return out;
   }
 }
-var COLS = "id, ticket_no, source, date, amount, commission, total_doc, req_num, pnr, status, currency, original_currency, original_amount, confirmed_by, report_name";
+var COLS = "id, ticket_no, source, date, amount, commission, total_doc, req_num, pnr, status, currency, original_currency, original_amount, fx_rate, confirmed_by, report_name";
 var toTicket = (r) => ({
   id: r.id,
   ticketNo: r.ticket_no ?? "",
@@ -1034,6 +1255,7 @@ var toTicket = (r) => ({
   currency: r.currency ?? void 0,
   originalCurrency: r.original_currency ?? void 0,
   originalAmount: r.original_amount == null ? void 0 : Number(r.original_amount),
+  fxRate: r.fx_rate == null ? void 0 : Number(r.fx_rate),
   confirmedBy: r.confirmed_by ?? void 0,
   reportName: r.report_name ?? void 0
 });
@@ -1081,17 +1303,32 @@ async function keepsChanging(db, rows, ledger, who) {
   }
   return sent.filter((s) => (/* @__PURE__ */ new Set([...before.get(s.doc) ?? [], s.figure])).size > PRICES_ALLOWED).map((s) => s.doc);
 }
+async function onePerson(db, rows) {
+  const { data } = await db.from("app_settings").select("value").eq("key", "same_people").maybeSingle();
+  const said = data?.value && typeof data.value === "object" ? data.value : {};
+  const reqs = new Set(rows.flatMap((r) => reqTokensOf(r.req_num)));
+  return Object.entries(said).filter(([r]) => reqTokensOf(r).some((t) => reqs.has(t))).flatMap(([, groups]) => groups);
+}
 var SheetProblem = class extends Error {
 };
 async function checkOperationsSheet(db, who, csv, fileName) {
   const { rows, problem } = readOpsSheet(csv);
   if (problem) throw new SheetProblem(problem);
   if (rows.length > 2e4) throw new SheetProblem("That file is too large.");
+  const bare = withoutCurrency(rows)[0];
+  if (bare) throw new SheetProblem(`Ticket ${bare.ticket_cell || bare.pnr} has a price with no currency beside it. Ask the aviation team to add it and export again.`);
   const { ledger, voided } = await ourTickets(db, rows);
   const reader = READERS.has(who.role);
   const changing = reader ? [] : await keepsChanging(db, rows, ledger, who);
-  const { out, list, notCompared } = withholdRows(rows, ledger, voided, changing);
-  const result = { ...operationsResult(rows, out), rows: rows.length };
+  const rates = await foreignRates(rows, ledger, async (cur, day) => {
+    try {
+      return await lookUpRate(db, cur, day);
+    } catch {
+      throw new SheetProblem(`Could not get the ${cur} rate for ${day || "today"}, so there is no total yet. Try again in a moment, and tell Andrew if it keeps happening.`);
+    }
+  });
+  const { out, list, notCompared } = withholdRows(inHomeCurrency(rows, rates), ledger, voided, changing);
+  const result = { ...operationsResult(rows, out, rates, await onePerson(db, rows)), rows: rows.length };
   if (reader) return { ...result, why: list, notCompared };
   const reqs = result.requests.map((r) => r.req);
   const { error } = await db.from("audit_log").insert({

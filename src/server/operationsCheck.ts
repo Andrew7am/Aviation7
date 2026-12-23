@@ -11,7 +11,9 @@ import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Ticket } from '../types';
 import { ticketMatchKey } from '../core/helpers/ticketIdentity';
 import { teamSerials } from '../core/parsers/teamSheet';
-import { readOpsSheet, withholdRows, operationsResult, rowDocs, rowFigure, type OpsResult, type OpsRow, type Withheld } from '../core/helpers/operationsSheet';
+import { reqTokensOf } from '../core/helpers/reqTokens';
+import { lookUpRate } from '../core/helpers/fxLookup';
+import { readOpsSheet, foreignRates, inHomeCurrency, withoutCurrency, withholdRows, operationsResult, rowDocs, rowFigure, type OpsResult, type OpsRow, type Withheld } from '../core/helpers/operationsSheet';
 import { READERS, type Caller } from './access';
 
 /** Different prices taken for one ticket before it just goes to Andrew. */
@@ -33,11 +35,11 @@ async function all<R>(page: (from: number, to: number) => PromiseLike<{ data: un
   }
 }
 
-const COLS = 'id, ticket_no, source, date, amount, commission, total_doc, req_num, pnr, status, currency, original_currency, original_amount, confirmed_by, report_name';
+const COLS = 'id, ticket_no, source, date, amount, commission, total_doc, req_num, pnr, status, currency, original_currency, original_amount, fx_rate, confirmed_by, report_name';
 const toTicket = (r: any) => ({ id: r.id, ticketNo: r.ticket_no ?? '', source: r.source ?? '', date: r.date ?? '', amount: Number(r.amount) || 0,
   commission: Number(r.commission) || 0, totalDoc: Number(r.total_doc) || 0, reqNum: r.req_num ?? '', pnr: r.pnr ?? undefined, status: r.status ?? undefined,
   currency: r.currency ?? undefined, originalCurrency: r.original_currency ?? undefined, originalAmount: r.original_amount == null ? undefined : Number(r.original_amount),
-  confirmedBy: r.confirmed_by ?? undefined, reportName: r.report_name ?? undefined }) as unknown as Ticket;
+  fxRate: r.fx_rate == null ? undefined : Number(r.fx_rate), confirmedBy: r.confirmed_by ?? undefined, reportName: r.report_name ?? undefined }) as unknown as Ticket;
 
 /** Our tickets the sheet's rows could be: by document, and by booking. Only those - never the whole ledger. */
 async function ourTickets(db: SupabaseClient, rows: OpsRow[]) {
@@ -91,6 +93,14 @@ async function keepsChanging(db: SupabaseClient, rows: OpsRow[], ledger: Ticket[
   return sent.filter(s => new Set([...(before.get(s.doc) ?? []), s.figure]).size > PRICES_ALLOWED).map(s => s.doc);
 }
 
+/** The spellings the user said are one person, for the requests on the sheet. */
+async function onePerson(db: SupabaseClient, rows: OpsRow[]): Promise<string[][]> {
+  const { data } = await db.from('app_settings').select('value').eq('key', 'same_people').maybeSingle();
+  const said = (data?.value && typeof data.value === 'object' ? data.value : {}) as Record<string, string[][]>;
+  const reqs = new Set(rows.flatMap(r => reqTokensOf(r.req_num)));
+  return Object.entries(said).filter(([r]) => reqTokensOf(r).some(t => reqs.has(t))).flatMap(([, groups]) => groups);
+}
+
 /** A sentence for the person who sent the file; anything else is ours to read in the log. */
 export class SheetProblem extends Error {}
 
@@ -99,11 +109,18 @@ export async function checkOperationsSheet(db: SupabaseClient, who: Caller, csv:
   if (problem) throw new SheetProblem(problem);
   if (rows.length > 20_000) throw new SheetProblem('That file is too large.');
 
+  const bare = withoutCurrency(rows)[0];
+  if (bare) throw new SheetProblem(`Ticket ${bare.ticket_cell || bare.pnr} has a price with no currency beside it. Ask the aviation team to add it and export again.`);
+
   const { ledger, voided } = await ourTickets(db, rows);
   const reader = READERS.has(who.role);
   const changing = reader ? [] : await keepsChanging(db, rows, ledger, who);
-  const { out, list, notCompared } = withholdRows(rows, ledger, voided, changing);
-  const result: OpsAnswer = { ...operationsResult(rows, out), rows: rows.length };
+  const rates = await foreignRates(rows, ledger, async (cur, day) => {
+    try { return await lookUpRate(db, cur, day); }
+    catch { throw new SheetProblem(`Could not get the ${cur} rate for ${day || 'today'}, so there is no total yet. Try again in a moment, and tell Andrew if it keeps happening.`); }
+  });
+  const { out, list, notCompared } = withholdRows(inHomeCurrency(rows, rates), ledger, voided, changing);
+  const result: OpsAnswer = { ...operationsResult(rows, out, rates, await onePerson(db, rows)), rows: rows.length };
   if (reader) return { ...result, why: list, notCompared };
 
   const reqs = result.requests.map(r => r.req);

@@ -1,9 +1,10 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { AlertTriangle, FileSpreadsheet, Loader2, LogOut, Plane, Search, Upload, X } from 'lucide-react';
+import { AlertTriangle, Download, FileSpreadsheet, Loader2, LogOut, Plane, Search, Upload, X } from 'lucide-react';
 import { PageHeader } from './ui/PageHeader';
 import { supabase, logout } from '../utils/supabase';
 import { matchesSearch } from '../core/helpers/ticketIdentity';
 import type { OpsTotal, Withheld } from '../core/helpers/operationsSheet';
+import { AED_TO_SAR, useSarTotal } from '../core/helpers/sarTotal';
 import type { OpsAnswer } from '../server/operationsCheck';
 
 const fmt = (n: number) => n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -34,6 +35,19 @@ async function check(csv: string, fileName: string): Promise<OpsAnswer> {
   return j;
 }
 
+/** What is on the screen, as a workbook. Never the part operations do not see. */
+async function exportReport(a: OpsAnswer, fileName: string) {
+  const XLSX = await import('xlsx');
+  const wb = XLSX.utils.book_new(), sheet = (name: string, rows: Record<string, unknown>[]) => XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), name);
+  const money = (t: OpsTotal) => ({ Tickets: t.tickets, Cost: t.cost, Refund: t.refund, Total: t.total, Currency: t.currency });
+  sheet('Total', [...a.totals.map(money), { Total: a.sar, Currency: `Everything in SAR (AED x ${AED_TO_SAR})` },
+    ...(a.withheld ? [{ Tickets: a.withheld, Currency: 'to go back to Andrew, not in these totals' }] : [])]);
+  sheet('By name', a.names.flatMap(n => n.totals.map((t, i) => ({ Name: n.name, ...money(t), 'In SAR': i === 0 ? n.sar : '', 'Also written as': i === 0 ? n.alsoWritten.join(' ; ') : '' }))));
+  sheet('Tickets', a.tickets.map(t => ({ Ticket: t.ticket, Passenger: t.passenger, Request: t.req, Status: t.status, Issued: t.issued, Airline: t.airline,
+    Cost: t.cost, Refund: t.noRefundAmount ? 'not on sheet' : t.refund, Currency: t.currency, 'As on the sheet': t.written ? `${fmt(t.written.cost - t.written.refund)} ${t.written.currency}` : '' })));
+  XLSX.writeFile(wb, `${a.requests.length === 1 ? a.requests[0].req : fileName.replace(/\.[^.]+$/, '')}_total.xlsx`);
+}
+
 const WHY: Record<Withheld['why'], string> = {
   BELOW_COST: 'Priced below our cost',
   REFUND_ABOVE: 'Refund above what the supplier gave back',
@@ -41,7 +55,6 @@ const WHY: Record<Withheld['why'], string> = {
   PRICE_KEEPS_CHANGING: 'Price sent too many different ways',
 };
 
-const Money: React.FC<{ t: OpsTotal }> = ({ t }) => <span className="font-mono tabular-nums">{fmt(t.total)} <span className="text-slate-400">{t.currency}</span></span>;
 const th = 'px-3 py-2 text-micro font-bold text-slate-500 uppercase whitespace-nowrap';
 
 /**
@@ -60,11 +73,13 @@ export const OperationsSheet: React.FC = () => {
   const [fileName, setFileName] = useState('');
   const [answer, setAnswer] = useState<OpsAnswer | null>(null);
   const [q, setQ] = useState('');
+  const [person, setPerson] = useState('');
+  const [sarOn, setSarOn] = useSarTotal();
   const [limit, setLimit] = useState(PAGE);
 
   const run = async (file: File) => {
     if (busy) return;
-    setBusy(true); setError(''); setAnswer(null); setFileName(file.name); setQ(''); setLimit(PAGE);
+    setBusy(true); setError(''); setAnswer(null); setFileName(file.name); setQ(''); setPerson(''); setLimit(PAGE);
     try {
       const csv = await asCsv(file);
       if (new Blob([csv]).size > MAX_BYTES) throw new Error('That file is too large. Export one request, or a shorter period.');
@@ -73,12 +88,13 @@ export const OperationsSheet: React.FC = () => {
     finally { setBusy(false); }
   };
 
-  const tickets = useMemo(() => (answer?.tickets ?? []).filter(t => matchesSearch(`${t.ticket} ${t.passenger} ${t.req} ${t.airline}`, q)), [answer, q]);
+  const tickets = useMemo(() => (answer?.tickets ?? []).filter(t => (!person || t.names.includes(person)) && matchesSearch(`${t.ticket} ${t.passenger} ${t.req} ${t.airline}`, q)), [answer, q, person]);
+  const personName = answer?.names.find(n => n.key === person)?.name;
 
   return (
     <div className="p-4 sm:p-6 space-y-4 font-sans">
       <PageHeader icon={<FileSpreadsheet />} title="Operations sheet"
-        subtitle="Upload the aviation team's ticket export to get the total on it. Refunds are taken off; void and on-hold rows are not counted." />
+        subtitle="Upload the aviation team's ticket export for the request to get the total on it, and the total of each name. Refunds are taken off; void and on-hold rows are not counted." />
 
       <button type="button" disabled={busy} onClick={() => input.current?.click()}
         onDragOver={e => e.preventDefault()}
@@ -109,20 +125,39 @@ export const OperationsSheet: React.FC = () => {
             <AlertTriangle className="w-5 h-5 text-amber-600 mt-0.5 shrink-0" aria-hidden="true" />
             <div className="text-sm text-amber-900">
               <b>{count(answer.withheld, 'ticket')} {answer.withheld === 1 ? 'needs' : 'need'} to go back to Andrew.</b>
-              <span className="block mt-0.5">{answer.withheld === 1 ? 'It is' : 'They are'} not listed here and not in the totals below. Check with Andrew before you use them.</span>
+              <span className="block mt-0.5">{answer.withheld === 1 ? 'It is' : 'They are'} not listed here and not in the totals below. Check with Andrew before you use {answer.withheld === 1 ? 'it' : 'them'}.</span>
             </div>
           </div>
         )}
 
-        <div className="flex flex-wrap gap-3">
-          {answer.totals.map(t => (
-            <div key={t.currency} className="bg-white border border-slate-200 rounded-lg px-5 py-4 min-w-[15rem]">
-              <div className="text-micro font-bold uppercase text-slate-500">Total {t.currency}{answer.withheld > 0 ? ' · without those sent back' : ''}</div>
-              <div className="mt-1 text-2xl font-semibold text-slate-900 tabular-nums">{fmt(t.total)}</div>
-              <div className="mt-1 text-xs text-slate-500 tabular-nums">{count(t.tickets, 'ticket')} · cost {fmt(t.cost)}{t.refund ? ` · refunds −${fmt(t.refund)}` : ''}</div>
+        <div className="bg-white border border-slate-200 rounded-lg">
+          <div className="px-3 py-2.5 border-b border-slate-200 flex flex-wrap items-center gap-x-4 gap-y-2">
+            <span className="text-sm font-semibold text-slate-800">{answer.requests.length === 1 ? `${answer.requests[0].req} total` : `Total of ${answer.requests.length} requests`}</span>
+            {answer.withheld > 0 && <span className="text-xs text-amber-700">without the {count(answer.withheld, 'ticket')} for Andrew</span>}
+            <label className="ml-auto flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer">
+              <input type="checkbox" checked={sarOn} onChange={e => setSarOn(e.target.checked)} /> Total in SAR (AED × {AED_TO_SAR})
+            </label>
+            <button type="button" onClick={() => void exportReport(answer, fileName)} disabled={!answer.tickets.length}
+              className="flex items-center gap-1.5 border border-slate-200 text-slate-700 text-xs font-semibold px-3 py-1.5 rounded hover:bg-slate-50 disabled:opacity-40">
+              <Download className="w-3.5 h-3.5" aria-hidden="true" /> Excel
+            </button>
+          </div>
+          {answer.totals.length ? (
+            <div className="px-5 py-4 flex flex-wrap gap-x-12 gap-y-4">
+              {answer.totals.map(t => (
+                <div key={t.currency}>
+                  <div className="text-2xl font-semibold text-slate-900 tabular-nums">{fmt(t.total)} <span className="text-sm text-slate-400">{t.currency}</span></div>
+                  <div className="mt-0.5 text-xs text-slate-500 tabular-nums">{count(t.tickets, 'ticket')} · cost {fmt(t.cost)}{t.refund ? ` · refunds −${fmt(t.refund)}` : ''}</div>
+                </div>
+              ))}
+              {sarOn && (
+                <div className="sm:border-l sm:border-slate-200 sm:pl-12">
+                  <div className="text-2xl font-semibold text-blue-700 tabular-nums">{fmt(answer.sar)} <span className="text-sm text-slate-400">SAR</span></div>
+                  <div className="mt-0.5 text-xs text-slate-500">everything in riyals</div>
+                </div>
+              )}
             </div>
-          ))}
-          {!answer.totals.length && <p className="text-sm text-slate-500">No tickets to add up in this file.</p>}
+          ) : <p className="px-5 py-4 text-sm text-slate-500">No tickets to add up in this file.</p>}
         </div>
 
         {(answer.voids > 0 || answer.onHold > 0 || answer.noRefundAmount > 0) && (
@@ -133,17 +168,51 @@ export const OperationsSheet: React.FC = () => {
           </p>
         )}
 
+        {answer.names.length > 0 && (
+          <div className="bg-white border border-slate-200 rounded-lg">
+            <div className="px-3 py-2.5 border-b border-slate-200 flex flex-wrap items-center gap-x-4 gap-y-1">
+              <span className="text-sm font-semibold text-slate-800">Name by name ({answer.names.filter(n => n.key !== '(no name)').length})</span>
+              <span className="text-xs text-slate-500">Click a name to see its tickets.</span>
+            </div>
+            <div className="overflow-auto max-h-[50vh]">
+              <table className="w-full text-left text-sm">
+                <thead className="bg-slate-50 border-b border-slate-200 sticky top-0"><tr>
+                  <th className={th}>Name</th>{['Tickets', 'Cost', 'Refund', 'Total'].map(h => <th key={h} className={`${th} text-right`}>{h}</th>)}<th className={th}>Cur</th>
+                  {sarOn && <th className={`${th} text-right`}>In SAR</th>}
+                </tr></thead>
+                <tbody>{answer.names.flatMap(n => n.totals.map((t, i) => (
+                  <tr key={n.key + t.currency} className={`tabular-nums ${i === n.totals.length - 1 ? 'border-b border-slate-100' : ''} ${person === n.key ? 'bg-blue-50' : ''}`}>
+                    <td className="px-3 py-2 align-top">{i === 0 && (
+                      <button type="button" aria-pressed={person === n.key} onClick={() => { setPerson(p => (p === n.key ? '' : n.key)); setLimit(PAGE); }}
+                        title={n.alsoWritten.length ? `Also written as: ${n.alsoWritten.join(' · ')}` : undefined}
+                        className="text-left font-medium text-slate-800 hover:text-blue-700">
+                        {n.name}{n.alsoWritten.length > 0 && <span className="ml-1 text-xs font-normal text-slate-400">+{count(n.alsoWritten.length, 'spelling')}</span>}
+                      </button>)}</td>
+                    <td className="px-3 py-2 text-right text-slate-600">{t.tickets}</td>
+                    <td className="px-3 py-2 text-right text-slate-600">{fmt(t.cost)}</td>
+                    <td className="px-3 py-2 text-right text-red-700">{t.refund ? `−${fmt(t.refund)}` : ''}</td>
+                    <td className="px-3 py-2 text-right font-semibold text-slate-900">{fmt(t.total)}</td>
+                    <td className="px-3 py-2 text-slate-500">{t.currency}</td>
+                    {sarOn && <td className="px-3 py-2 text-right font-semibold text-blue-700">{i === 0 ? fmt(n.sar) : ''}</td>}
+                  </tr>)))}</tbody>
+              </table>
+            </div>
+            <p className="px-3 py-2 text-xs text-slate-500 border-t border-slate-100">One row naming several passengers is split evenly. The names add up to the total above.</p>
+          </div>
+        )}
+
         {answer.requests.length > 1 && (
           <div className="bg-white border border-slate-200 rounded-lg overflow-auto max-h-96">
             <table className="w-full text-left text-sm">
               <thead className="bg-slate-50 border-b border-slate-200 sticky top-0"><tr>
-                <th className={th}>Request</th><th className={`${th} text-right`}>Tickets</th><th className={`${th} text-right`}>Total</th><th className={th}>Back to Andrew</th>
+                <th className={th}>Request</th><th className={`${th} text-right`}>Tickets</th><th className={`${th} text-right`}>Total</th>{sarOn && <th className={`${th} text-right`}>In SAR</th>}<th className={th}>Back to Andrew</th>
               </tr></thead>
               <tbody>{answer.requests.map(r => (
                 <tr key={r.req} className="border-b border-slate-100">
                   <td className="px-3 py-2 font-medium text-slate-700">{r.req}</td>
                   <td className="px-3 py-2 text-right tabular-nums text-slate-600">{r.totals.reduce((n, t) => n + t.tickets, 0) || '—'}</td>
-                  <td className="px-3 py-2 text-right text-slate-800">{r.totals.length ? r.totals.map(t => <div key={t.currency}><Money t={t} /></div>) : '—'}</td>
+                  <td className="px-3 py-2 text-right tabular-nums text-slate-800">{r.totals.length ? r.totals.map(t => <div key={t.currency}>{fmt(t.total)} <span className="text-slate-400">{t.currency}</span></div>) : '—'}</td>
+                  {sarOn && <td className="px-3 py-2 text-right tabular-nums font-semibold text-blue-700">{r.totals.length ? fmt(r.sar) : '—'}</td>}
                   <td className="px-3 py-2 text-amber-700">{r.withheld ? count(r.withheld, 'ticket') : ''}</td>
                 </tr>))}</tbody>
             </table>
@@ -156,7 +225,8 @@ export const OperationsSheet: React.FC = () => {
               <Search className="w-4 h-4 text-slate-400" aria-hidden="true" />
               <input value={q} onChange={e => { setQ(e.target.value); setLimit(PAGE); }} placeholder="Search ticket, passenger, request" aria-label="Search the tickets"
                 className="flex-1 min-w-0 bg-transparent text-sm text-slate-700 focus:outline-none" />
-              <span className="text-xs text-slate-400 tabular-nums">{count(tickets.length, 'row')}</span>
+              {personName && <button type="button" onClick={() => setPerson('')} className="flex items-center gap-1 text-xs font-medium text-blue-700 bg-blue-50 rounded px-2 py-1">{personName} <X className="w-3 h-3" aria-label="Show every name" /></button>}
+              <span className="text-xs text-slate-400 tabular-nums whitespace-nowrap">{count(tickets.length, 'row')}</span>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-left text-sm">
@@ -174,7 +244,7 @@ export const OperationsSheet: React.FC = () => {
                     <td className="px-3 py-2 text-slate-600">{t.airline}</td>
                     <td className="px-3 py-2 text-right font-mono tabular-nums">{t.cost ? fmt(t.cost) : '—'}</td>
                     <td className="px-3 py-2 text-right font-mono tabular-nums text-red-700">{t.refund ? `−${fmt(t.refund)}` : t.noRefundAmount ? 'not on sheet' : ''}</td>
-                    <td className="px-3 py-2 text-slate-500">{t.currency}</td>
+                    <td className="px-3 py-2 text-slate-500 whitespace-nowrap">{t.currency}{t.written && <span className="block text-mini text-slate-400 tabular-nums">{fmt(t.written.cost - t.written.refund)} {t.written.currency}</span>}</td>
                   </tr>))}</tbody>
               </table>
             </div>

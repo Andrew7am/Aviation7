@@ -12,6 +12,10 @@
  *   - why a ticket was left out (`Withheld`) carries our cost, and is for the
  *     accounts that may read it.
  *
+ * One total (the user, 23 Dec 2026): a ticket in any other currency goes into
+ * dirhams as it does in our books, and dirhams go into riyals at 1.02. The
+ * comparison uses the same 1.02, so 1,020 riyals covers 1,000 dirhams.
+ *
  * Pure: no network, no database. It runs on the server; operations' browser
  * never receives a figure of ours.
  */
@@ -20,7 +24,9 @@ import type { Ticket } from '../../types';
 import { rowFromSheet, sheetOf } from '../integrations/airtableCsv';
 import { teamSerials, excelDamaged } from '../parsers/teamSheet';
 import { ticketMatchKey } from './ticketIdentity';
-import { toCurrency, type ProfitSheetRow } from './aviationProfit';
+import { riyadhDay, type ProfitSheetRow } from './aviationProfit';
+import { AED_TO_SAR, HOME_CURRENCIES } from './homeCurrency';
+import { groupPeople, nameKey, namesIn, NO_NAME } from './priceByName';
 import { priceReview, PRICE_TOLERANCE, type PriceLine } from './priceReview';
 
 export interface OpsRow extends ProfitSheetRow { issued_text: string; ticket_type: string }
@@ -46,6 +52,62 @@ export function readOpsSheet(csv: string): { rows: OpsRow[]; problem?: string } 
   }).filter(r => r.ticket_cell || r.pnr || r.net_cost !== null);
   if (!rows.length) return { rows: [], problem: 'That file has no tickets in it.' };
   return { rows };
+}
+
+/** Between riyals and dirhams, at 1.02. Null for anything else. */
+export function toCurrency(v: number, from: string, to: string): number | null {
+  const f = (from || '').toUpperCase(), t = (to || '').toUpperCase();
+  if (f === t) return v;
+  return f === 'AED' && t === 'SAR' ? v * AED_TO_SAR : f === 'SAR' && t === 'AED' ? v / AED_TO_SAR : null;
+}
+
+/** A row's own currency when it is not a riyal or a dirham and has money on it. */
+const foreignOf = (r: OpsRow) => {
+  const cur = (r.currency || '').toUpperCase();
+  return !HOME_CURRENCIES.has(cur) && !isVoidRow(r) && !isHoldRow(r) && ((r.net_cost ?? 0) || (r.refund_amount ?? 0)) ? cur || '(none)' : '';
+};
+/** The counted rows with a price and no currency beside it: nothing to add them up in. */
+export const withoutCurrency = (rows: OpsRow[]) => rows.filter(r => foreignOf(r) === '(none)');
+
+/**
+ * Dirhams to one unit, for each row in a foreign currency. The rate our books
+ * put that very ticket in at, where they hold it, so the two are equal to the
+ * fils; else the rate of the day it was issued.
+ */
+export async function foreignRates(rows: OpsRow[], ledger: Ticket[], rateFor: (currency: string, date: string) => Promise<number>): Promise<Map<string, number>> {
+  const booked = new Map(ledger.filter(t => t.fxRate && t.originalCurrency).map(t => [`${ticketMatchKey(t.ticketNo || '')}|${t.originalCurrency!.toUpperCase()}`, t.fxRate!]));
+  const asked = new Map<string, Promise<number>>(), out = new Map<string, number>();
+  for (const r of rows) {
+    const cur = foreignOf(r);
+    if (!cur) continue;
+    const ours = rowDocs(r).map(d => booked.get(`${d}|${cur}`)).find(Boolean), day = riyadhDay(r.issued_at);
+    const key = `${cur}|${day}`;
+    if (!ours && !asked.has(key)) asked.set(key, rateFor(cur, day));
+    out.set(r.record_id, ours ?? await asked.get(key)!);
+  }
+  return out;
+}
+
+/** The rows with every foreign one in dirhams, each figure rounded as the books round it. */
+export const inHomeCurrency = (rows: OpsRow[], rates: ReadonlyMap<string, number>): OpsRow[] => rows.map(r => {
+  const k = rates.get(r.record_id), at = (v: number | null) => (v === null ? null : r2(v * k!));
+  return k ? { ...r, currency: 'AED', net_cost: at(r.net_cost), refund_amount: at(r.refund_amount) } : r;
+});
+
+/** The rows in the currency our books hold each ticket in, at 1.02, so the
+ *  review compares like with like and never at the bank's peg. */
+function inOurCurrency(rows: OpsRow[], ledger: Ticket[]): OpsRow[] {
+  const held = new Map<string, Set<string>>();
+  for (const t of ledger) {
+    const k = ticketMatchKey(t.ticketNo || ''), cur = (t.currency || '').toUpperCase();
+    if (k && cur) held.set(k, (held.get(k) ?? new Set()).add(cur));
+  }
+  return rows.map(r => {
+    const curs = new Set(rowDocs(r).flatMap(d => [...(held.get(d) ?? [])])), [to] = curs;
+    if (curs.size !== 1 || to === (r.currency || '').toUpperCase() || toCurrency(1, r.currency, to) === null) return r;
+    const at = (v: number | null) => (v === null ? null : r2(toCurrency(v, r.currency, to)!));
+    return { ...r, currency: to, net_cost: at(r.net_cost), refund_amount: at(r.refund_amount) };
+  });
 }
 
 export const isVoidRow = (r: ProfitSheetRow) => /void/i.test(r.status || '');
@@ -101,8 +163,9 @@ const idsOf = (key: string) => key.replace(/^(PRICE|REFUND|ROW)\|/, '').replace(
  * Every row of the same ticket goes with it: its refund without its sale, or
  * the other way round, would leave a total that is wrong.
  */
-export function withholdRows(rows: OpsRow[], ledger: Ticket[], voided: Iterable<string>, changing: Iterable<string> = []):
+export function withholdRows(given: OpsRow[], ledger: Ticket[], voided: Iterable<string>, changing: Iterable<string> = []):
 { out: Set<string>; list: Withheld[]; notCompared: number } {
+  const rows = inOurCurrency(given, ledger);
   const byId = new Map(rows.map(r => [r.record_id, r]));
   const byDoc = new Map<string, OpsRow[]>();
   for (const r of rows) for (const d of rowDocs(r)) byDoc.set(d, [...(byDoc.get(d) ?? []), r]);
@@ -198,46 +261,81 @@ export function withholdRows(rows: OpsRow[], ledger: Ticket[], voided: Iterable<
   return { out, list, notCompared };
 }
 
+/** One currency's part. Foreign tickets are in it as dirhams, as in our books. */
 export interface OpsTotal { currency: string; tickets: number; cost: number; refund: number; total: number }
-export interface OpsRequest { req: string; totals: OpsTotal[]; /** Tickets of it to take back to Andrew. */ withheld: number }
-export interface OpsTicket { ticket: string; passenger: string; req: string; status: string; issued: string; airline: string; type: string;
-  currency: string; cost: number; refund: number; noRefundAmount: boolean }
+/** `sar` is the whole of it as one riyal figure, dirhams at 1.02. */
+export interface OpsRequest { req: string; totals: OpsTotal[]; sar: number; /** Tickets of it to take back to Andrew. */ withheld: number }
+/** One passenger, under the fullest of the spellings on the sheet. */
+export interface OpsName { key: string; name: string; alsoWritten: string[]; totals: OpsTotal[]; sar: number }
+export interface OpsTicket { ticket: string; passenger: string; /** The names it is counted under. */ names: string[]; req: string; status: string; issued: string; airline: string; type: string;
+  currency: string; cost: number; refund: number; noRefundAmount: boolean;
+  /** As the sheet wrote it, when that was not riyals or dirhams. */ written?: { currency: string; cost: number; refund: number } }
 export interface OpsResult {
-  totals: OpsTotal[]; requests: OpsRequest[]; tickets: OpsTicket[];
+  totals: OpsTotal[]; sar: number; requests: OpsRequest[]; names: OpsName[]; tickets: OpsTicket[];
   /** How many tickets to take back to Andrew. Only the number. */
   withheld: number;
   voids: number; onHold: number; noRefundAmount: number;
 }
 
-const ORDER = ['SAR', 'AED', 'USD', 'EUR'];
+const ORDER = ['SAR', 'AED'];
 const byCur = (a: { currency: string }, b: { currency: string }) => (ORDER.indexOf(a.currency) + 1 || 99) - (ORDER.indexOf(b.currency) + 1 || 99);
 
-/** What operations are shown: the sheet's rows that were not left out, added up
- *  as the sheet has them. Riyals and dirhams are never added together. */
-export function operationsResult(rows: OpsRow[], out: ReadonlySet<string>): OpsResult {
-  const money = sheetMoney(rows);
+/**
+ * What operations are shown: the sheet's rows that were not left out, added
+ * up as our own price review shows a file - riyals and dirhams apart, the
+ * riyal figure beside them, and name by name (the user, 23 Dec 2026). The
+ * names are the sheet's own, put together by the review's own rule.
+ */
+export function operationsResult(written: OpsRow[], out: ReadonlySet<string>, rates: ReadonlyMap<string, number> = new Map(), samePeople: string[][] = []): OpsResult {
+  const rows = inHomeCurrency(written, rates), money = sheetMoney(rows), asWritten = sheetMoney(written);
+  const curOf = new Map(written.map(r => [r.record_id, (r.currency || '').toUpperCase()]));
   const counted = rows.filter(r => !isVoidRow(r) && !isHoldRow(r));
   const shown = counted.filter(r => !out.has(r.record_id));
-  const add = (list: OpsRow[]): OpsTotal[] => {
+  const reqOf = (r: OpsRow) => r.req_num || '(no request)';
+  const count = (list: OpsRow[]) => new Set(list.flatMap(rowTickets)).size;
+
+  /** One row's money, or the part of it one passenger carries. */
+  interface Share { row: OpsRow; part: number; docs: string[] }
+  const whole = (r: OpsRow): Share => ({ row: r, part: 1, docs: rowTickets(r) });
+  const add = (list: Share[]): { totals: OpsTotal[]; sar: number } => {
     const m = new Map<string, { cost: number; refund: number; docs: Set<string> }>();
-    for (const r of list) {
-      const cur = (r.currency || '').toUpperCase() || '(no currency)', x = money.get(r.record_id)!;
+    for (const { row, part, docs } of list) {
+      const cur = (row.currency || '').toUpperCase(), x = money.get(row.record_id)!;
+      if (!cur && !x.cost && !x.refund) continue;
       const t = m.get(cur) ?? { cost: 0, refund: 0, docs: new Set<string>() };
-      t.cost += x.cost; t.refund += x.refund; rowTickets(r).forEach(d => t.docs.add(d));
+      t.cost += x.cost * part; t.refund += x.refund * part; docs.forEach(d => t.docs.add(d));
       m.set(cur, t);
     }
-    return [...m].map(([currency, t]) => ({ currency, tickets: t.docs.size, cost: r2(t.cost), refund: r2(t.refund), total: r2(t.cost - t.refund) })).sort(byCur);
+    const totals = [...m].map(([currency, t]) => ({ currency, tickets: t.docs.size, cost: r2(t.cost), refund: r2(t.refund), total: r2(t.cost - t.refund) })).sort(byCur);
+    return { totals, sar: r2(totals.reduce((n, t) => n + (toCurrency(t.total, t.currency, 'SAR') ?? 0), 0)) };
   };
-  const reqs = [...new Set(counted.map(r => r.req_num || '(no request)'))].sort();
-  const count = (list: OpsRow[]) => new Set(list.flatMap(rowTickets)).size;
+
+  const spellings = new Map<string, Set<string>>(), namesOf = new Map<string, string[]>();
+  for (const r of shown) {
+    const names = namesIn(r.client_name || '');
+    names.forEach(n => { const k = nameKey(n); spellings.set(k, (spellings.get(k) ?? new Set()).add(n.trim().replace(/\s+/g, ' '))); });
+    namesOf.set(r.record_id, names.length ? names.map(nameKey) : [NO_NAME]);
+  }
+  const { rootOf, shownAs } = groupPeople(spellings, samePeople);
+  const people = new Map<string, Share[]>();
+  for (const r of shown) {
+    const keys = namesOf.get(r.record_id)!.map(k => (k === NO_NAME ? k : rootOf(k))), docs = rowTickets(r);
+    namesOf.set(r.record_id, [...new Set(keys)]);
+    // One row naming several passengers is split evenly, a ticket each where there are as many.
+    keys.forEach((k, i) => people.set(k, [...(people.get(k) ?? []), { row: r, part: 1 / keys.length, docs: docs.length === keys.length ? [docs[i]] : docs }]));
+  }
+
   const left = counted.filter(r => out.has(r.record_id));
   return {
-    totals: add(shown),
-    requests: reqs.map(req => ({ req, totals: add(shown.filter(r => (r.req_num || '(no request)') === req)),
-      withheld: count(left.filter(r => (r.req_num || '(no request)') === req)) })),
-    tickets: shown.map(r => { const x = money.get(r.record_id)!; return {
-      ticket: (r.ticket_cell || '').replace(/\s+/g, ' ').trim() || r.pnr, passenger: r.client_name || '', req: r.req_num, status: r.status, issued: r.issued_text,
-      airline: r.airline || '', type: r.ticket_type, currency: (r.currency || '').toUpperCase(), cost: r2(x.cost), refund: r2(x.refund), noRefundAmount: x.noRefundAmount }; }),
+    ...add(shown.map(whole)),
+    requests: [...new Set(counted.map(reqOf))].sort().map(req => ({ req, ...add(shown.filter(r => reqOf(r) === req).map(whole)),
+      withheld: count(left.filter(r => reqOf(r) === req)) })),
+    names: [...people].map(([key, list]) => ({ key, ...(key === NO_NAME ? { name: NO_NAME, alsoWritten: [] } : shownAs(key)), ...add(list) }))
+      .sort((a, b) => (a.key === NO_NAME ? 1 : 0) - (b.key === NO_NAME ? 1 : 0) || a.name.localeCompare(b.name)),
+    tickets: shown.map(r => { const x = money.get(r.record_id)!, w = asWritten.get(r.record_id)!; return {
+      ticket: (r.ticket_cell || '').replace(/\s+/g, ' ').trim() || r.pnr, passenger: r.client_name || '', names: namesOf.get(r.record_id)!, req: r.req_num, status: r.status, issued: r.issued_text,
+      airline: r.airline || '', type: r.ticket_type, currency: (r.currency || '').toUpperCase(), cost: r2(x.cost), refund: r2(x.refund), noRefundAmount: x.noRefundAmount,
+      ...(rates.has(r.record_id) ? { written: { currency: curOf.get(r.record_id)!, cost: w.cost, refund: w.refund } } : {}) }; }),
     withheld: count(left),
     voids: count(rows.filter(isVoidRow)), onHold: rows.filter(isHoldRow).length,
     noRefundAmount: shown.filter(r => money.get(r.record_id)!.noRefundAmount).length,

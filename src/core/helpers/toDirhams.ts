@@ -21,6 +21,7 @@
  */
 import type { Ticket } from '../../types';
 import { vendorCurrency } from './sourceCurrency';
+import { HOME_CURRENCIES } from './homeCurrency';
 
 export const USD_TO_AED = 3.67;
 /** A riyal in dirhams, at the 1.02 riyals to the dirham the app adds them up
@@ -28,7 +29,7 @@ export const USD_TO_AED = 3.67;
 export const SAR_TO_AED = Math.round((1 / 1.02) * 1e6) / 1e6; // AED_TO_SAR in sarTotal.ts
 const isWebsite = (source?: string | null) => /^\s*airline website\s*$/i.test(source || '');
 /** The currencies the books are kept in: never converted. */
-export const HOME_CURRENCIES = new Set(['SAR', 'AED']);
+export { HOME_CURRENCIES };
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
 

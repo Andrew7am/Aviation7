@@ -43,7 +43,7 @@ export function nameKey(name: string): string {
 }
 
 /** One cell naming several passengers: "Ahmed Ali, Sara Ali" or one a line. */
-function namesIn(cell: string): string[] {
+export function namesIn(cell: string): string[] {
   if (NOT_A_NAME.test((cell || '').trim())) return [];
   return (cell || '').split(/\s*(?:[,;\n]|\s&\s|\sand\s)\s*/i).map(s => s.trim()).filter(s => wordsOf(s).length && !NOT_A_NAME.test(s));
 }
@@ -165,6 +165,64 @@ export interface NameTotal extends PriceTotal {
 }
 
 /**
+ * The people behind the spellings in a file: which spellings are one person,
+ * and how to show them. `spellings` is every way each nameKey was written.
+ */
+export function groupPeople(spellings: ReadonlyMap<string, ReadonlySet<string>>, samePeople: string[][] = []):
+{ rootOf: (key: string) => string; shownAs: (root: string) => { name: string; alsoWritten: string[] } } {
+  /* One person, several spellings (the user, 14 Dec 2026). Names that are
+     the same words in any order go together first; then a shorter name goes
+     under the one fuller person it is part of - never when two people in the
+     file could be meant. */
+  const keys = [...spellings.keys()].filter(k => k !== NO_NAME);
+  const wordsByKey = new Map(keys.map(k => [k, personWords([...spellings.get(k)!].sort((a, b) => personWords(b).length - personWords(a).length || b.length - a.length)[0])]));
+  const parent = new Map(keys.map(k => [k, k]));
+  const rootOf = (k: string): string => { let r = k; while (parent.get(r) !== r) r = parent.get(r)!; return r; };
+  const join = (a: string, b: string) => { const ra = rootOf(a), rb = rootOf(b); if (ra !== rb) parent.set(ra, rb); };
+  for (let i = 0; i < keys.length; i++) for (let j = i + 1; j < keys.length; j++) {
+    const a = wordsByKey.get(keys[i])!, b = wordsByKey.get(keys[j])!;
+    if (a.length === b.length && samePerson(a, b) === 'same') join(keys[i], keys[j]);
+  }
+  const longest = (r: string) => keys.filter(k => rootOf(k) === r).map(k => wordsByKey.get(k)!)
+    .sort((a, b) => b.length - a.length || b.join('').length - a.join('').length)[0];
+  const byLength = [...keys].sort((a, b) => wordsByKey.get(b)!.length - wordsByKey.get(a)!.length);
+  for (let pass = 0; pass < 2; pass++) for (const k of byLength) {
+    const w = wordsByKey.get(k)!, mine = rootOf(k);
+    const fuller = new Set(keys.filter(o => rootOf(o) !== mine && wordsByKey.get(o)!.length > w.length
+      && samePerson(w, wordsByKey.get(o)!) === 'part').map(rootOf));
+    /* Part of one person only - and that person is not itself part of another. */
+    if (fuller.size === 1) {
+      const target = [...fuller][0];
+      if (longest(target).length > longest(mine).length) join(k, target);
+    }
+  }
+  /* What a person decided outranks every rule: these spellings are one. */
+  for (const group of samePeople) {
+    const present = [...new Set(group.map(nameKey).filter(k => parent.has(k)))];
+    for (const k of present.slice(1)) join(k, present[0]);
+  }
+
+  const written = new Map<string, string[]>();
+  for (const k of keys) {
+    const r = rootOf(k);
+    written.set(r, [...(written.get(r) ?? []), ...spellings.get(k)!]);
+  }
+  const shownAs = (r: string) => {
+    /* The fullest, written plainly: no "SURNAME/GIVEN" and no title if there is a choice. */
+    const plain = (s: string) => (s.includes('/') ? 2 : 0) + (/^(mr|mrs|ms|miss|dr)\b|\b(mr|mrs|ms|miss)$/i.test(s.trim()) ? 1 : 0);
+    const all = [...new Set(written.get(r) ?? [])].sort((a, b) => wordsOf(b).length - wordsOf(a).length || plain(a) - plain(b) || b.length - a.length);
+    /* "ALAMRI/ABDULRHMAN ABDULLAH R MR" read the way a person says it. */
+    const said = (s: string) => {
+      const m = /^\s*([^/]+)\/(.+)$/.exec(s);
+      return m ? wordsOf(`${m[2]} ${m[1]}`).join(' ') : s;
+    };
+    const first = all[0] ?? NO_NAME;
+    return { name: said(first), alsoWritten: [...(said(first) !== first ? [first] : []), ...all.slice(1)] };
+  };
+  return { rootOf, shownAs };
+}
+
+/**
  * Every name in the review, with its money per currency. `tickets` lets a
  * line with no name of theirs fall back on our passenger name.
  */
@@ -216,56 +274,8 @@ export function priceByName(lines: PriceLine[], sheet: ProfitSheetRow[], tickets
     }));
   }
 
-  /* One person, several spellings (the user, 14 Dec 2026). Names that are
-     the same words in any order go together first; then a shorter name goes
-     under the one fuller person it is part of - never when two people in the
-     file could be meant. */
-  const keys = [...spellings.keys()].filter(k => k !== NO_NAME);
-  const wordsByKey = new Map(keys.map(k => [k, personWords([...spellings.get(k)!].sort((a, b) => personWords(b).length - personWords(a).length || b.length - a.length)[0])]));
-  const parent = new Map(keys.map(k => [k, k]));
-  const rootOf = (k: string): string => { let r = k; while (parent.get(r) !== r) r = parent.get(r)!; return r; };
-  const join = (a: string, b: string) => { const ra = rootOf(a), rb = rootOf(b); if (ra !== rb) parent.set(ra, rb); };
-  for (let i = 0; i < keys.length; i++) for (let j = i + 1; j < keys.length; j++) {
-    const a = wordsByKey.get(keys[i])!, b = wordsByKey.get(keys[j])!;
-    if (a.length === b.length && samePerson(a, b) === 'same') join(keys[i], keys[j]);
-  }
-  const longest = (r: string) => keys.filter(k => rootOf(k) === r).map(k => wordsByKey.get(k)!)
-    .sort((a, b) => b.length - a.length || b.join('').length - a.join('').length)[0];
-  const byLength = [...keys].sort((a, b) => wordsByKey.get(b)!.length - wordsByKey.get(a)!.length);
-  for (let pass = 0; pass < 2; pass++) for (const k of byLength) {
-    const w = wordsByKey.get(k)!, mine = rootOf(k);
-    const fuller = new Set(keys.filter(o => rootOf(o) !== mine && wordsByKey.get(o)!.length > w.length
-      && samePerson(w, wordsByKey.get(o)!) === 'part').map(rootOf));
-    /* Part of one person only - and that person is not itself part of another. */
-    if (fuller.size === 1) {
-      const target = [...fuller][0];
-      if (longest(target).length > longest(mine).length) join(k, target);
-    }
-  }
-  /* What a person decided outranks every rule: these spellings are one. */
-  for (const group of samePeople) {
-    const present = [...new Set(group.map(nameKey).filter(k => parent.has(k)))];
-    for (const k of present.slice(1)) join(k, present[0]);
-  }
+  const { rootOf, shownAs } = groupPeople(spellings, samePeople);
   for (const s of shares) s.req = s.req === NO_NAME ? NO_NAME : rootOf(s.req);
-
-  const written = new Map<string, string[]>();
-  for (const k of keys) {
-    const r = rootOf(k);
-    written.set(r, [...(written.get(r) ?? []), ...spellings.get(k)!]);
-  }
-  const shownAs = (r: string) => {
-    /* The fullest, written plainly: no "SURNAME/GIVEN" and no title if there is a choice. */
-    const plain = (s: string) => (s.includes('/') ? 2 : 0) + (/^(mr|mrs|ms|miss|dr)\b|\b(mr|mrs|ms|miss)$/i.test(s.trim()) ? 1 : 0);
-    const all = [...new Set(written.get(r) ?? [])].sort((a, b) => wordsOf(b).length - wordsOf(a).length || plain(a) - plain(b) || b.length - a.length);
-    /* "ALAMRI/ABDULRHMAN ABDULLAH R MR" read the way a person says it. */
-    const said = (s: string) => {
-      const m = /^\s*([^/]+)\/(.+)$/.exec(s);
-      return m ? wordsOf(`${m[2]} ${m[1]}`).join(' ') : s;
-    };
-    const first = all[0] ?? NO_NAME;
-    return { name: said(first), alsoWritten: [...(said(first) !== first ? [first] : []), ...all.slice(1)] };
-  };
 
   return priceTotals(shares, true)
     .map(t => ({ ...t, ...(t.req === NO_NAME ? { name: NO_NAME, alsoWritten: [] } : shownAs(t.req)) }))

@@ -7,7 +7,7 @@
  * Andrew, never our cost.
  */
 import Papa from 'papaparse';
-import { readOpsSheet, withholdRows, operationsResult } from '../src/core/helpers/operationsSheet';
+import { readOpsSheet, withholdRows, operationsResult, foreignRates, inHomeCurrency } from '../src/core/helpers/operationsSheet';
 import { checkOperationsSheet, PRICES_ALLOWED } from '../src/server/operationsCheck';
 import { callerOf, READERS } from '../src/server/access';
 import { canRead } from '../src/services/AuditService';
@@ -90,7 +90,46 @@ check('a free reissue at zero is fine', run([{ t: A, st: 'Reissue', net: '0' }],
   check('not in our books yet: shown as on the sheet', [money(r), r.withheld, r.notCompared], [[['SAR', 1000]], 0, 1]);
 }
 
-console.log('\n3. The file');
+console.log('\n3. One total: any currency into dirhams, dirhams into riyals at 1.02');
+await (async () => {
+  const fx = async (rows: Row[], ours: any[]) => {
+    const asked: string[] = [], { rows: r } = readOpsSheet(csv(rows));
+    const rates = await foreignRates(r, ours, async (c, d) => { asked.push(`${c} ${d}`); return c === 'USD' ? 3.67 : 4; });
+    const w = withholdRows(inHomeCurrency(r, rates), ours, []);
+    return { ...operationsResult(r, w.out, rates), why: w.list, asked };
+  };
+  {
+    const r = await fx([{ t: A, net: '1000' }, { t: B, net: '500', cur: 'AED' }, { t: C, net: '100', cur: 'EUR' }], [tk(a, 900), tk(b, 400, { currency: 'AED' })]);
+    check('1000 SAR + (500 AED + 100 EUR at 4) x 1.02', r.sar, 1918);
+    check('riyals and dirhams apart, the euros among the dirhams', money(r), [['SAR', 1000], ['AED', 900]]);
+    check('the euro row in dirhams, with its euros beside', r.tickets.filter(t => t.written).map(t => [t.cost, t.currency, t.written]), [[400, 'AED', { currency: 'EUR', cost: 100, refund: 0 }]]);
+    check('at the rate of the day it was issued', r.asked, ['EUR 2026-11-15']);
+  }
+  {
+    const ours = tk(a, 427.33, { currency: 'AED', source: 'Airline Website', originalCurrency: 'EUR', originalAmount: 100, fxRate: 4.2733 });
+    const r = await fx([{ t: A, net: '100', cur: 'EUR' }], [ours]);
+    check('a ticket we hold goes at the rate our books used: equal, so shown', [money(r), r.withheld, r.asked], [[['AED', 427.33]], 0, []]);
+    check('fewer euros than it cost is below it', (await fx([{ t: A, net: '90', cur: 'EUR' }], [ours])).withheld, 1);
+  }
+  check('dollars too', (await fx([{ t: A, net: '100', cur: 'USD' }], [])).sar, 374.34);
+  check('1,020 riyals covers 1,000 dirhams', run([{ t: A, net: '1020' }], [tk(a, 1000, { currency: 'AED', source: 'IATA BSP' })]).withheld, 0);
+  check('1,018 does not', run([{ t: A, net: '1018' }], [tk(a, 1000, { currency: 'AED', source: 'IATA BSP' })]).withheld, 1);
+  check('1,000 dirhams covers 1,020 riyals', run([{ t: A, net: '1000', cur: 'AED' }], [tk(a, 1020)]).withheld, 0);
+  check('a euro refund comes off in dirhams', (await fx([{ t: A, net: '100', cur: 'EUR' }, { t: A, st: 'Cancelled/Refunded', net: '100', ref: '60', cur: 'EUR' }], [])).sar, 163.2);
+})();
+
+console.log('\n3b. Name by name');
+{
+  const r = run([{ t: A, net: '1000', name: 'ABDULRHMAN ALAMRI' }, { t: B, net: '300', cur: 'AED', name: 'ALAMRI/ABDULRHMAN ABDULLAH R MR' }, { t: C, net: '900', name: 'SARA ALI, OMAR ALI' },
+    { t: '065-4863000004', net: '50', name: 'HIDDEN PERSON' }, { t: '065-4863000005', net: '70', name: 'Client name not found' }], [tk('4863000004', 90)]);
+  check('one person two ways, riyals and dirhams apart, and in riyals', r.names.filter(n => /ALAMRI/.test(n.name)).map(n => [n.totals.map(t => [t.currency, t.total]), n.sar]), [[[['SAR', 1000], ['AED', 300]], 1306]]);
+  check('one row, two names: half each', r.names.filter(n => / ALI$/.test(n.name)).map(n => [n.name, n.sar]), [['OMAR ALI', 450], ['SARA ALI', 450]]);
+  check('no name on the sheet: said, last', r.names[r.names.length - 1], { key: '(no name)', name: '(no name)', alsoWritten: [], totals: [{ currency: 'SAR', tickets: 1, cost: 70, refund: 0, total: 70 }], sar: 70 });
+  check('a ticket left out gives no name', r.names.some(n => /HIDDEN/.test(n.name)), false);
+  check('the names add up to the total', Math.round(r.names.reduce((n, x) => n + x.sar, 0) * 100) / 100, r.sar);
+}
+
+console.log('\n3c. The file');
 check('another file is refused', !!readOpsSheet('Name,Amount\nx,1').problem, true);
 check('ticket numbers Excel shortened are refused', /shortened/.test(readOpsSheet(csv([{ t: '5.93486E+12', net: '10' }])).problem ?? ''), true);
 check('a byte-order mark is not a column name', readOpsSheet('\uFEFF' + csv([{ t: A, net: '10' }])).rows.length, 1);
@@ -122,7 +161,7 @@ await (async () => {
   const t: Tables = { tickets: [book(a, 1013.37), book(b, 1400)], void_tickets: [], airtable_tickets: [], ops_sheet_figures: [], audit_log: [] };
   const file = csv([{ t: A, net: '1000', name: 'HIDDEN PERSON' }, { t: B, net: '1500' }]);
   const r = await checkOperationsSheet(fakeDb(t), ops, file, 'x.csv');
-  check('only these fields', Object.keys(r).sort(), ['noRefundAmount', 'onHold', 'requests', 'rows', 'tickets', 'totals', 'voids', 'withheld']);
+  check('only these fields', Object.keys(r).sort(), ['names', 'noRefundAmount', 'onHold', 'requests', 'rows', 'sar', 'tickets', 'totals', 'voids', 'withheld']);
   const said = JSON.stringify(r);
   check('not our cost, for either ticket', ['1013.37', '1400'].filter(x => said.includes(x)), []);
   check('not which ticket, nor whose', [a, 'HIDDEN PERSON', 'BELOW', 'why'].filter(x => said.includes(x)), []);
