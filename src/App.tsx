@@ -93,6 +93,9 @@ import { pendingFromFindings, ticketFromPending, whyNotConfirmable } from './cor
 import { planSheetAdd, waitingReasons, neverByHand } from './core/helpers/addFromSheet';
 import type { Finding } from './core/helpers/teamSheetCompare';
 import { TicketService } from './services/TicketService';
+import { TeamSheetMemoryService } from './services/TeamSheetMemoryService';
+import { heldByPrice, holdMessage, requestsToCheck } from './core/helpers/closingHold';
+import type { InvoiceConfirmed } from './core/ImportEngine';
 import { EMIRATES_IATA, limitUse, limitWeek, localDate, type SheetRow } from './core/helpers/airlineLimit';
 import { LimitBanner } from './components/LimitBanner';
 import { LimitChip } from './components/LimitChip';
@@ -187,144 +190,156 @@ function MainApp({ user }: { user: User }) {
     exchanges: ExchangeEdge[],
     meta?: { parserName: string; confidence: number; totalRows: number; warnings: number; errors: { row: number; raw: string; error: string }[]; vendor: string; reportName: string; confirmations?: { id: string; ticketNo: string; by: string }[];
       corrections?: { id: string; ticketNo: string; by: string; amount: number; totalDoc: number; commission: number; was: { amount: number } }[];
-      voidedSales?: Ticket[] }
+      voidedSales?: Ticket[]; invoiceConfirmed?: InvoiceConfirmed[] }
   ) => {
     const startTime = Date.now();
-    try {
-      // Calculate balanceAfter per ticket
-      const vendorRunning: Record<string, number> = {};
-      vendorBalancesLive.forEach(v => { vendorRunning[v.vendorName.toLowerCase()] = v.currentBalance; });
-      const ticketsWithBalance = newTickets.map(t => {
-        const vKey = (t.source || '').toLowerCase();
-        const matched = Object.keys(vendorRunning).find(vn => vKey.includes(vn) || vn.includes(vKey));
-        if (matched) {
-          vendorRunning[matched] -= t.amount;
-          return { ...t, balanceAfter: vendorRunning[matched] };
-        }
-        return t;
+    /* The tickets are the import: if they cannot be saved it fails, out loud,
+       and the preview stays where it is (ImportData catches it). Everything
+       after them is said by name if it did not go through - each used to end
+       in the browser's console, where nobody looks, under a green tick. */
+    const missed: string[] = [];
+    const missing = (what: string, e: unknown) => { console.error(what, e); missed.push(what); };
+    // Calculate balanceAfter per ticket
+    const vendorRunning: Record<string, number> = {};
+    vendorBalancesLive.forEach(v => { vendorRunning[v.vendorName.toLowerCase()] = v.currentBalance; });
+    const ticketsWithBalance = newTickets.map(t => {
+      const vKey = (t.source || '').toLowerCase();
+      const matched = Object.keys(vendorRunning).find(vn => vKey.includes(vn) || vn.includes(vKey));
+      if (matched) {
+        vendorRunning[matched] -= t.amount;
+        return { ...t, balanceAfter: vendorRunning[matched] };
+      }
+      return t;
+    });
+
+    const { saved, updated, topups, settled } = await ticketSvc.saveImport(
+      ticketsWithBalance, updateTickets, topUpTickets, vendorBalancesLive, settlementTickets
+    );
+
+    // On screen the moment they are saved, whatever happens to the rest.
+    applyImport(ticketsWithBalance, updateTickets, settlementTickets);
+
+    if (meta?.invoiceConfirmed?.length) {
+      try {
+        await ticketSvc.confirmByInvoice(meta.invoiceConfirmed);
+        applyImport([], [], [], meta.invoiceConfirmed);
+      } catch (e) { missing(`${meta.invoiceConfirmed.length} ticket(s) not marked as settled by the invoice`, e); }
+    }
+
+    /* Cancelled documents are still discarded from the ledger — they move
+       no money and belong in no balance — but they are no longer thrown
+       away. IATA caps how much of a year's issuance may be voided, and
+       that ratio cannot be counted from documents nobody kept. */
+    /* Reissues, money or none. The zero-value ones never became ledger
+       rows, and their link is the only thing tying a later refund of them
+       back to the original that holds the money. */
+    /* Rows recorded from their sheet or by hand that this supplier report
+       carries at the same amount: confirmed, and said by what. */
+    if (meta?.confirmations?.length) {
+      try {
+        await ticketSvc.confirm(meta.confirmations);
+        for (const c of meta.confirmations)
+          importSvc.audit('CONFIRMED', c.ticketNo, `Confirmed by ${c.by}: the supplier's report carries it at the amount we recorded.`);
+      } catch (e) { missing(`${meta.confirmations.length} confirmation(s) not recorded`, e); }
+    }
+
+    /* Rows from their sheet or by hand this supplier's report carries at a
+       different amount: the report's figure goes in, and says so. */
+    if (meta?.corrections?.length) {
+      try {
+        await ticketSvc.correctFromSupplier(meta.corrections);
+        for (const c of meta.corrections)
+          importSvc.audit('EDIT_TICKET', c.ticketNo,
+            `amount: ${c.was.amount} -> ${c.amount} (corrected to ${c.by}; it had been recorded from the team sheet or by hand)`);
+      } catch (e) { missing(`${meta.corrections.length} amount correction(s) not recorded`, e); }
+    }
+
+    let exchangesKept = 0;
+    if (exchanges?.length) {
+      try {
+        exchangesKept = await new ExchangeService()
+          .record(exchanges, 'IATA BSP', meta?.reportName ?? '');
+      } catch (e) { missing('the reissue links not recorded', e); }
+    }
+
+    let voidsKept = 0, voidsRecorded = false;
+    if (voidedTickets?.length) {
+      try {
+        voidsKept = await new VoidTicketService(user.id)
+          .record(voidsFromImport(voidedTickets, meta?.reportName ?? ''));
+        voidsRecorded = true;
+        await refreshVoids();
+      } catch (e) {
+        // Never fail an import over the register: the tickets are saved
+        // and the voids can be re-read from the same file.
+        missing(`${voidedTickets.length} cancelled document(s) not recorded`, e);
+      }
+    }
+
+    /* A sale already in our books that this report voids leaves them -
+       5513427890 and 5513427891 stayed as 33,340 AED of sales after BSP's
+       next report voided both. Only once the void is in the register. */
+    if (voidsRecorded && meta?.voidedSales?.length) {
+      for (const t of meta.voidedSales) {
+        try {
+          await ticketSvc.delete(t.id);
+          importSvc.audit('DELETE', t.ticketNo,
+            `${t.source} ${t.ticketNo} (${t.amount} ${t.currency}${t.reqNum ? `, ${t.reqNum}` : ''}): VOID in ${meta.reportName || t.source}'s report - the sale left the ledger.`);
+        } catch (e) { missing(`${t.ticketNo}, voided by this report, is still in the books`, e); }
+      }
+    }
+
+    const duration = Date.now() - startTime;
+
+    // Save Import History record
+    if (meta) try {
+      const importId = await importSvc.saveImportRecord({
+        vendor:     meta.vendor,
+        reportName: meta.reportName,
+        parserName: meta.parserName,
+        confidence: meta.confidence,
+        totalRows:  meta.totalRows,
+        imported:   saved,
+        updated,
+        topups,
+        failed:     meta.errors.length,
+        warnings:   meta.warnings,
+        duration,
       });
 
-      const { saved, updated, topups, settled } = await ticketSvc.saveImport(
-        ticketsWithBalance, updateTickets, topUpTickets, vendorBalancesLive, settlementTickets
-      );
-
-      /* Cancelled documents are still discarded from the ledger — they move
-         no money and belong in no balance — but they are no longer thrown
-         away. IATA caps how much of a year's issuance may be voided, and
-         that ratio cannot be counted from documents nobody kept. */
-      /* Reissues, money or none. The zero-value ones never became ledger
-         rows, and their link is the only thing tying a later refund of them
-         back to the original that holds the money. */
-      /* Rows recorded from their sheet or by hand that this supplier report
-         carries at the same amount: confirmed, and said by what. */
-      if (meta?.confirmations?.length) {
-        try {
-          await ticketSvc.confirm(meta.confirmations);
-          for (const c of meta.confirmations)
-            importSvc.audit('CONFIRMED', c.ticketNo, `Confirmed by ${c.by}: the supplier's report carries it at the amount we recorded.`);
-        } catch (e) { console.error('confirmations not recorded', e); }
+      // Save Error Log
+      if (meta.errors.length > 0) {
+        await importSvc.saveErrors(importId, meta.vendor, meta.errors);
       }
 
-      /* Rows from their sheet or by hand this supplier's report carries at a
-         different amount: the report's figure goes in, and says so. */
-      if (meta?.corrections?.length) {
-        try {
-          await ticketSvc.correctFromSupplier(meta.corrections);
-          for (const c of meta.corrections)
-            importSvc.audit('EDIT_TICKET', c.ticketNo,
-              `amount: ${c.was.amount} -> ${c.amount} (corrected to ${c.by}; it had been recorded from the team sheet or by hand)`);
-        } catch (e) { console.error('corrections not recorded', e); }
-      }
+      // Audit log
+      await importSvc.audit('IMPORT', meta.vendor,
+        `${saved} tickets, ${updated} updates, ${settled} settled from invoice, ${topups} top-ups`
+        + (voidsKept ? `, ${voidsKept} cancelled documents recorded` : '')
+        + (meta.invoiceConfirmed?.length ? `, ${meta.invoiceConfirmed.length} confirmed by the invoice` : '')
+        + (exchangesKept ? `, ${exchangesKept} reissue links recorded` : '')
+        + (missed.length ? `. NOT DONE: ${missed.join('; ')}` : ''));
+    } catch (e) { missing('the import is not in the import history', e); }
 
-      let exchangesKept = 0;
-      if (exchanges?.length) {
-        try {
-          exchangesKept = await new ExchangeService()
-            .record(exchanges, 'IATA BSP', meta?.reportName ?? '');
-        } catch (e) { console.error('exchanges not recorded', e); }
-      }
-
-      let voidsKept = 0, voidsRecorded = false;
-      if (voidedTickets?.length) {
-        try {
-          voidsKept = await new VoidTicketService(user.id)
-            .record(voidsFromImport(voidedTickets, meta?.reportName ?? ''));
-          voidsRecorded = true;
-          await refreshVoids();
-        } catch (e) {
-          // Never fail an import over the register: the tickets are saved
-          // and the voids can be re-read from the same file.
-          console.error('voids not recorded', e);
-        }
-      }
-
-      /* A sale already in our books that this report voids leaves them -
-         5513427890 and 5513427891 stayed as 33,340 AED of sales after BSP's
-         next report voided both. Only once the void is in the register. */
-      if (voidsRecorded && meta?.voidedSales?.length) {
-        for (const t of meta.voidedSales) {
-          try {
-            await ticketSvc.delete(t.id);
-            importSvc.audit('DELETE', t.ticketNo,
-              `${t.source} ${t.ticketNo} (${t.amount} ${t.currency}${t.reqNum ? `, ${t.reqNum}` : ''}): VOID in ${meta.reportName || t.source}'s report - the sale left the ledger.`);
-          } catch (e) { console.error('voided sale not removed', t.ticketNo, e); }
-        }
-      }
-
-      // Put the rows on screen now. The realtime refetch that follows would
-      // eventually surface them, but only after a per-row event burst, the
-      // debounce, and a full re-download of the table — for rows this client
-      // just wrote and already holds.
-      applyImport(ticketsWithBalance, updateTickets, settlementTickets);
-
-      const duration = Date.now() - startTime;
-
-      // Save Import History record
-      if (meta) {
-        const importId = await importSvc.saveImportRecord({
-          vendor:     meta.vendor,
-          reportName: meta.reportName,
-          parserName: meta.parserName,
-          confidence: meta.confidence,
-          totalRows:  meta.totalRows,
-          imported:   saved,
-          updated,
-          topups,
-          failed:     meta.errors.length,
-          warnings:   meta.warnings,
-          duration,
-        });
-
-        // Save Error Log
-        if (meta.errors.length > 0) {
-          await importSvc.saveErrors(importId, meta.vendor, meta.errors);
-        }
-
-        // Audit log
-        await importSvc.audit('IMPORT', meta.vendor,
-          `${saved} tickets, ${updated} updates, ${settled} settled from invoice, ${topups} top-ups`
-          + (voidsKept ? `, ${voidsKept} cancelled documents recorded` : '')
-          + (exchangesKept ? `, ${exchangesKept} reissue links recorded` : ''));
-      }
-
-      const parts = [
-        saved   > 0 ? `${saved} tickets`   : '',
-        updated > 0 ? `${updated} req updates` : '',
-        topups  > 0 ? `${topups} top-ups`  : '',
-      ].filter(Boolean);
-      setAlerts(prev => [...prev, {
-        id: `import_${Date.now()}`, type: 'duplicate',
-        message: `✓ Imported: ${parts.join(' · ')}`,
-        dismissed: false, createdAt: new Date().toISOString(),
-      }]);
-      setView('tickets');
-      /* A supplier report carries no request; their Airtable does. Sync now
-         rather than in up to two minutes, so the tickets just imported take
-         their requests while the person is still looking at them. */
-      airtable.syncNow().then(loadAirtable).catch(e => console.error('airtable sync after import', e));
-    } catch (e) {
-      console.error('Import error', e);
-    }
+    const parts = [
+      saved   > 0 ? `${saved} tickets`   : '',
+      updated > 0 ? `${updated} req updates` : '',
+      settled > 0 ? `${settled} settled from invoice` : '',
+      topups  > 0 ? `${topups} top-ups`  : '',
+      meta?.invoiceConfirmed?.length ? `${meta.invoiceConfirmed.length} confirmed by the invoice` : '',
+      voidsKept > 0 ? `${voidsKept} voids` : '',
+    ].filter(Boolean);
+    const at = new Date().toISOString();
+    setAlerts(prev => [...prev,
+      { id: `import_${Date.now()}`, type: 'duplicate' as const, message: `✓ Imported: ${parts.join(' · ') || 'nothing new in this file'}`, dismissed: false, createdAt: at },
+      ...(missed.length ? [{ id: `import_missed_${Date.now()}`, type: 'duplicate' as const, dismissed: false, createdAt: at,
+        message: `⚠ Saved, but not everything: ${missed.join('; ')}. Upload the same file again to finish - what is saved is not added twice.` }] : []),
+    ]);
+    setView('tickets');
+    /* A supplier report carries no request; their Airtable does. Sync now
+       rather than in up to two minutes, so the tickets just imported take
+       their requests while the person is still looking at them. */
+    airtable.syncNow().then(loadAirtable).catch(e => console.error('airtable sync after import', e));
   };
 
   const handleSaveVendor   = (v: VendorBalance) => { saveVendor(v); importSvc.audit('ADD_VENDOR', v.vendorName, `Initial balance: ${v.initialBalance}`); };
@@ -607,13 +622,19 @@ function MainApp({ user }: { user: User }) {
     const t = await addManualTicket(entered);
     importSvc.audit('MANUAL_ENTRY', t.ticketNo, `Manual ${t.transactionType} — ${t.source} ${t.amount} ${t.currency}${t.reqNum ? ` (req ${t.reqNum})` : ''}`);
   };
-  const handleDelete       = (id: string) => { if (confirm('Delete this ticket?')) { deleteTicket(id); importSvc.audit('DELETE', id, 'Ticket deleted'); } };
-  const handleUpdateReqNum      = (id: string, req: string) => { updateReqNum(id, req); importSvc.audit('UPDATE_REQ', id, `New req: ${req}`); };
+  /** Save, then log it. A write the database refused is put back on screen
+   *  (useTickets), said here, and never logged as if it had happened. */
+  const saved = async (work: () => Promise<unknown>): Promise<boolean> => {
+    try { await work(); return true; }
+    catch (e) { console.error(e); alert(`Not saved: ${e instanceof Error ? e.message : String(e)}`); return false; }
+  };
+  const handleDelete       = async (id: string) => { if (confirm('Delete this ticket?') && await saved(() => deleteTicket(id))) importSvc.audit('DELETE', id, 'Ticket deleted'); };
+  const handleUpdateReqNum      = async (id: string, req: string) => { if (await saved(() => updateReqNum(id, req))) importSvc.audit('UPDATE_REQ', id, `New req: ${req}`); };
   const handleBulkUpdateReqNum  = async (findVal: string, replaceVal: string, ids: string[]) => {
-    await bulkUpdateReqNum(ids, replaceVal.toUpperCase());
+    if (!await saved(() => bulkUpdateReqNum(ids, replaceVal.toUpperCase()))) return;
     importSvc.audit('BULK_UPDATE_REQ', ids.join(','), `Find: ${findVal} → Replace: ${replaceVal} (${ids.length} tickets)`);
   };
-  const handleUpdateTicket = (id: string, patch: Partial<Ticket>) => {
+  const handleUpdateTicket = async (id: string, patch: Partial<Ticket>) => {
     /* Only what actually differs. A patch that repeats the current value is
        no edit at all — and on a closed ticket, logged as one, it reads as
        money changed after the client settled. The table guards this too;
@@ -626,13 +647,36 @@ function MainApp({ user }: { user: User }) {
     const real = Object.fromEntries(
       Object.entries(patch).filter(([k, v]) => !current || !same(v, current[k])));
     if (!Object.keys(real).length) return;
-    updateTicket(id, real as Partial<Ticket>);
+    if (!await saved(() => updateTicket(id, real as Partial<Ticket>))) return;
     const summary = Object.entries(real).map(([k, v]) => `${k}=${v}`).join(', ');
     importSvc.audit('EDIT_TICKET', id, `Edited: ${summary}`);
   };
-  const handleUpdateClosed     = (id: string, closed: boolean) => { updateClosed(id, closed); importSvc.audit('UPDATE_CLOSED', id, closed ? 'Closed' : 'Not Closed'); };
+  /** May these be closed? Not while one is priced below our net with no
+   *  reason written - the rule the Team Sheet Check keeps, kept here too. */
+  const mayClose = async (ids: string[]): Promise<boolean> => {
+    const reqs = requestsToCheck(ids, tickets);
+    if (!reqs.length) return true;
+    try {
+      const chunks = Array.from({ length: Math.ceil(reqs.length / 40) }, (_, i) => reqs.slice(i * 40, i * 40 + 40));
+      const [reasons, ...sheets] = await Promise.all([
+        new TeamSheetMemoryService(user.id).explanations(), ...chunks.map(c => airtable.profitRowsFor(c))]);
+      const rows = [...new Map(sheets.flat().map(r => [r.record_id, r])).values()];
+      const hold = heldByPrice(ids, tickets, rows, reasons, voidNos, reqs);
+      if (!hold.length) return true;
+      alert(holdMessage(hold));
+    } catch (e) {
+      console.error(e);
+      alert(`Not closed: the prices could not be checked (${e instanceof Error ? e.message : String(e)}). Try again.`);
+    }
+    return false;
+  };
+  const handleUpdateClosed     = async (id: string, closed: boolean) => {
+    if (closed && !await mayClose([id])) return;
+    if (await saved(() => updateClosed(id, closed))) importSvc.audit('UPDATE_CLOSED', id, closed ? 'Closed' : 'Not Closed');
+  };
   const handleBulkUpdateClosed = async (ids: string[], closed: boolean) => {
-    await bulkUpdateClosed(ids, closed);
+    if (closed && !await mayClose(ids)) return;
+    if (!await saved(() => bulkUpdateClosed(ids, closed))) return;
     importSvc.audit('BULK_UPDATE_CLOSED', ids.join(','), `${closed ? 'Closed' : 'Not Closed'} (${ids.length} tickets)`);
   };
   /**
@@ -679,6 +723,7 @@ function MainApp({ user }: { user: User }) {
     const byId = new Map(tickets.map(t => [t.id, t]));
     const mine = ids.filter(id => { const t = byId.get(id); return !!t && canClose(t); });
     if (!mine.length) { alert(`Only the ${officeLabel} office's tickets can be closed or reopened from this account.`); return; }
+    if (closed && !await mayClose(mine)) return;
     try {
       const moved = await setClosedByOffice(mine, closed);
       await importSvc.audit(mine.length > 1 ? 'BULK_UPDATE_CLOSED' : 'UPDATE_CLOSED', mine.join(','),
@@ -804,6 +849,7 @@ function MainApp({ user }: { user: User }) {
       <React.Suspense fallback={<Loading />}>
       {searchReq && (
         <RequestProfile reqNum={searchReq} tickets={tickets} exchanges={exchanges} voidedNos={voidNos} onClose={() => setSearchReq(null)}
+          onCloseMany={isAdmin ? handleBulkUpdateClosed : closeOffices.length && canClose({ reqNum: searchReq }) ? officeBulkClosed : undefined}
           onUpdateClosed={isAdmin ? handleUpdateClosed
             : closeOffices.length && canClose({ reqNum: searchReq })
               ? (id: string, closed: boolean) => { void officeBulkClosed([id], closed); } : undefined} />
@@ -823,8 +869,8 @@ function MainApp({ user }: { user: User }) {
         assignments={companyAssignments} {...(isAdmin ? { onAssign: assignCompany, onUnassign: unassignCompany } : {})}
         tableProps={{ afterClose, exchanges, ...(isAdmin ? writeHandlers : closeHandlers) }} />}
       {view === 'requests'  && <Requests tickets={tickets} exchanges={exchanges}
-        {...(isAdmin ? { onUpdateClosed: handleUpdateClosed }
-          : closeOffices.length ? { onUpdateClosed: (id: string, closed: boolean) => { void officeBulkClosed([id], closed); },
+        {...(isAdmin ? { onUpdateClosed: handleUpdateClosed, onCloseMany: handleBulkUpdateClosed }
+          : closeOffices.length ? { onCloseMany: officeBulkClosed, onUpdateClosed: (id: string, closed: boolean) => { void officeBulkClosed([id], closed); },
             canCloseReq: (req: string) => canClose({ reqNum: req }) } : {})} />}
       {view === 'missing'   && <TicketTable title="Action required · missing request numbers" icon={<AlertTriangle className="w-4 h-4" />} tickets={tickets} exchanges={exchanges} defaultFilter="NEED_REQ" {...(isAdmin ? writeHandlers : closeHandlers)} />}
       {view === 'notclosed' && <TicketTable title="Not closed · still to reconcile" icon={<Circle className="w-4 h-4" />} tickets={tickets} defaultClosed="NOT_CLOSED" {...(isAdmin ? writeHandlers : closeHandlers)} />}

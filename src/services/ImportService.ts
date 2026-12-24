@@ -154,7 +154,7 @@ export class ImportService {
     const fetchAll = async () => {
       try {
         const rows = await fetchAllRows<ErrorLogRow>((from, to) =>
-          supabase.from('error_log').select('*').eq('import_id', importId).range(from, to)
+          supabase.from('error_log').select('*').eq('import_id', importId).order('id').range(from, to)
         );
         if (!cancelled) onData(rows.map(rowToErrorEntry));
       } catch (e) { console.error('error_log error', e); }

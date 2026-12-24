@@ -86,6 +86,7 @@ interface Props {
   exchanges?: Edge[];
   /** Close or reopen one row, when the viewer is allowed to. */
   onUpdateClosed?: (id: string, closed: boolean) => void;
+  onCloseMany?: (ids: string[], closed: boolean) => Promise<void>;
   /** Which requests the close/reopen controls are offered on. Absent: all. */
   canCloseReq?: (reqNum: string) => boolean;
 }
@@ -212,7 +213,7 @@ export function officeTabCounts(list: Facet[], only: 'ALL' | State, search: stri
   } as Record<OfficeSel, number>;
 }
 
-export const Requests: React.FC<Props> = ({ tickets, exchanges, onUpdateClosed, canCloseReq }) => {
+export const Requests: React.FC<Props> = ({ tickets, exchanges, onUpdateClosed, onCloseMany, canCloseReq }) => {
   const [search, setSearch] = useState('');
   const [only, setOnly] = useState<'ALL' | State>('ALL');
   const [office, setOffice] = useState<OfficeSel>('ALL');
@@ -427,6 +428,7 @@ export const Requests: React.FC<Props> = ({ tickets, exchanges, onUpdateClosed, 
     <div className="flex flex-col h-full bg-app">
       {openReq && (
         <RequestProfile reqNum={openReq} tickets={tickets} exchanges={exchanges} onUpdateClosed={!canCloseReq || canCloseReq(openReq) ? onUpdateClosed : undefined}
+          onCloseMany={onCloseMany}
           onClose={() => setOpenReq(null)} />
       )}
 

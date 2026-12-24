@@ -1383,6 +1383,7 @@ ${left} of another office ${left === 1 ? 'is' : 'are'} left as ${left === 1 ? 'i
     <div className="flex flex-col h-full bg-app">
       {profileReq && (
         <RequestProfile reqNum={profileReq} tickets={tickets} exchanges={exchanges} onUpdateClosed={!canClose || canClose({ reqNum: profileReq } as Ticket) ? onUpdateClosed : undefined}
+          onCloseMany={onBulkUpdateClosed}
           onClose={() => setProfileReq(null)} />
       )}
       {/* Says what landed on the clipboard, not just that something did — a

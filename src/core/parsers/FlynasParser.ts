@@ -1,5 +1,5 @@
 import { VendorParser, ParserResult } from './types';
-import { col, cell, cleanPax, rowContentId, isValidPNR } from './shared';
+import { col, cell, num, cleanPax, rowContentId, isValidPNR } from './shared';
 import { resolveReq, pickReqColumn } from '../helpers/resolveReq';
 import { parseDate } from '../helpers/parseDate';
 import { normalizeStatus } from '../helpers/normalizeStatus';
@@ -32,19 +32,17 @@ export const FlynasParser: VendorParser = {
       // the empty-PNR bailout below, or a genuine top-up (e.g. "Fund" with
       // amount -15000 and blank PNR2) gets silently dropped.
       if (/^fund$/i.test(pax.trim())) {
-        const rawAmt = cell(row,iAmt).replace(/SAR|,|\s/gi,'');
-        const fundAmt = Math.abs(parseFloat(rawAmt)||0);
+        const fundAmt = Math.abs(num(cell(row,iAmt)));
         if (fundAmt>0) result.push({ticketNo:`FLYNAS_FUND_${rowContentId(row)}`,pnr:'',passengerName:'BALANCE TOP-UP',date:parseDate(cell(row,iDate)),amount:fundAmt,totalDoc:fundAmt,commission:0,reqNum:'',status:'FUND',currency:defaultCurrency,isTopUp:true});
         return;
       }
       if (!pnr) return;
       if (!isValidPNR(pnr)) return;
-      const rawAmt = cell(row,iAmt).replace(/SAR|,|\s/gi,'');
-      const amt = parseFloat(rawAmt)||0; if(amt===0) return;
-      const finalAmt = amt<0?amt:amt;
+      // Read as every other report's money is: "1.721,55" and "(500.00)" too.
+      const finalAmt = num(cell(row,iAmt)); if (finalAmt===0&&!voided) return;
       const req = resolveReq(cell(row,iReq));
       if (!req) warnings.push(`PNR ${pnr}: Missing Req Num`);
-      result.push({ticketNo:pnr,pnr,passengerName:cleanPax(pax),route:cell(row,iRoute).toLowerCase().trim(),date:parseDate(cell(row,iDate)),amount:finalAmt,totalDoc:Math.abs(finalAmt),commission:0,reqNum:req,vendorReference:cell(row,iReq),status:voided?'VOID':(amt<0?'REFUND':'ISSUE'),currency:defaultCurrency});
+      result.push({ticketNo:pnr,pnr,passengerName:cleanPax(pax),route:cell(row,iRoute).toLowerCase().trim(),date:parseDate(cell(row,iDate)),amount:finalAmt,totalDoc:Math.abs(finalAmt),commission:0,reqNum:req,vendorReference:cell(row,iReq),status:voided?'VOID':(finalAmt<0?'REFUND':'ISSUE'),currency:defaultCurrency});
     });
     return {rows:result,errors,warnings};
   },

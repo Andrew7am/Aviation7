@@ -31,7 +31,7 @@ const rowToProfile = (r: ProfileRow): LearnedProfile => ({
 export class AIProfileService {
   async listProfiles(): Promise<LearnedProfile[]> {
     const rows = await fetchAllRows<ProfileRow>((from, to) =>
-      supabase.from('ai_vendor_profiles').select('*').range(from, to)
+      supabase.from('ai_vendor_profiles').select('*').order('id').range(from, to)
     );
     return rows.map(rowToProfile);
   }
@@ -70,9 +70,10 @@ export class AIProfileService {
 
   /** One AI call: send headers + sample rows, get a validated column mapping. */
   async analyzeReport(headers: string[], sampleRows: string[][]): Promise<LearnedProfile> {
+    const { data } = await supabase.auth.getSession();
     const res = await fetch('/api/ai/analyze-report', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${data.session?.access_token ?? ''}` },
       body: JSON.stringify({ headers, sampleRows }),
     });
     const body = await res.json();

@@ -1,6 +1,7 @@
 import { VendorParser, ParserResult } from './types';
 import { col, cell, num, cleanPax } from './shared';
 import { resolveReq, pickReqColumn } from '../helpers/resolveReq';
+import { parseDate } from '../helpers/parseDate';
 import { SupportedCurrency } from '../helpers/resolveCurrency';
 import { normalizeStatus } from '../helpers/normalizeStatus';
 
@@ -33,7 +34,7 @@ export const FlyAdealKSAParser: VendorParser = {
       if (!req) warnings.push(`PNR ${pnr}: Missing Req Num`);
       // No "today" fallback — a blank date must stay deterministically blank
       // or duplicate detection (keyed on date) breaks on every re-import.
-      result.push({ticketNo:pnr,pnr,passengerName:cleanPax(cell(row,iPax)),route:cell(row,iRoute),date:(cell(row,iDate)||'').split('T')[0],amount:amt,totalDoc:Math.abs(amt),commission:0,reqNum:req,vendorReference:cell(row,iReq),status:voided?'VOID':(amt<0?'REFUND':'ISSUE'),currency:defaultCurrency});
+      result.push({ticketNo:pnr,pnr,passengerName:cleanPax(cell(row,iPax)),route:cell(row,iRoute),date:parseDate(cell(row,iDate)),amount:amt,totalDoc:Math.abs(amt),commission:0,reqNum:req,vendorReference:cell(row,iReq),status:voided?'VOID':(amt<0?'REFUND':'ISSUE'),currency:defaultCurrency});
     });
     return {rows:result,errors,warnings};
   },

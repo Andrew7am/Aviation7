@@ -20,7 +20,7 @@ export interface StoredExchange {
 export class ExchangeService {
   async list(): Promise<StoredExchange[]> {
     const rows = await fetchAllRows<any>((from, to) =>
-      supabase.from('ticket_exchanges').select('*').range(from, to));
+      supabase.from('ticket_exchanges').select('*').order('ticket_no').order('replaced_ticket').order('source').order('period').range(from, to));
     return rows.map(r => ({
       ticketNo: r.ticket_no, replacedTicket: r.replaced_ticket, source: r.source,
       fee: r.fee == null ? null : Number(r.fee), date: r.date ?? '', period: r.period ?? '',

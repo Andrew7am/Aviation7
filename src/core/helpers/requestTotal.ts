@@ -46,9 +46,13 @@ export function requestNet(req: string, currency: string, books: TotalBook[], sh
   for (const r of sheet) {
     if (!reqTokensOf(r.req_num || '').includes(want) || !SHEET_ISSUED.test(r.status ?? '')) continue;
     if ((r.currency || '').toUpperCase() !== currency || !r.net_cost || r.net_cost <= 0) continue;
-    if (!r.serials.length || r.serials.some(s => held.has(ticketMatchKey(s)))) continue;
-    if (r.serials.every(s => gone.has(ticketMatchKey(s)))) continue;
-    fromSheet += r.net_cost; docs++;
+    /* One price over several tickets is split evenly, as everywhere else
+       (1000 over 4 = 250 each): the ones we hold are in our figure already,
+       the ones voided were never billed, the rest count at their share. */
+    const all = [...new Set(r.serials.map(s => ticketMatchKey(s)).filter(Boolean))];
+    const left = all.filter(s => !held.has(s) && !gone.has(s));
+    if (!left.length) continue;
+    fromSheet += r.net_cost * left.length / all.length; docs++;
   }
   return { total: r2(fromBooks + fromSheet), fromBooks: r2(fromBooks), fromSheet: r2(fromSheet), refunded: r2(refunded), docs };
 }

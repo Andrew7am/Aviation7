@@ -54,7 +54,7 @@ export class WalletService {
     const fetchAll = async () => {
       try {
         const rows = await fetchAllRows<VendorBalanceRow>((from, to) =>
-          supabase.from('vendor_balances').select('*').range(from, to)
+          supabase.from('vendor_balances').select('*').order('id').range(from, to)
         );
         if (!cancelled) onData(rows.map(rowToVendor));
       } catch (e) { console.error('vendor_balances error', e); }
@@ -72,7 +72,7 @@ export class WalletService {
     const fetchAll = async () => {
       try {
         const rows = await fetchAllRows<BalanceTopUpRow>((from, to) =>
-          supabase.from('balance_topups').select('*').range(from, to)
+          supabase.from('balance_topups').select('*').order('id').range(from, to)
         );
         if (!cancelled) onData(rows.map(rowToTopUp));
       } catch (e) { console.error('balance_topups error', e); }

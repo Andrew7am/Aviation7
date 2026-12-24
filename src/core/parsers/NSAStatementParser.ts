@@ -4,6 +4,18 @@ import { resolveReq } from '../helpers/resolveReq';
 import { parseDate } from '../helpers/parseDate';
 import { extractRoute } from '../helpers/extractRoute';
 
+/** Whose account it is: the statement prints its client above the table. */
+const OURS = /luxury/i;
+export function otherClient(preamble: string[][]): string {
+  for (const row of preamble) {
+    const at = row.findIndex(c => /^\s*client\s*:?\s*$/i.test(c || ''));
+    const inline = row.map(c => /^\s*client\s*:\s*(\S.*)$/i.exec(c || '')?.[1]).find(Boolean);
+    const name = (at !== -1 ? row.slice(at + 1).find(c => c?.trim()) : inline)?.trim();
+    if (name) return OURS.test(name) ? '' : name;
+  }
+  return '';
+}
+
 /**
  * NSA's statement of account ("Ticketwise Client Statement Of Accounts"),
  * uploaded as its Excel file or pasted from it.
@@ -27,8 +39,13 @@ export const NSAStatementParser: VendorParser = {
     const h = headers.map(c => (c || '').toLowerCase().replace(/[^a-z0-9]/g, ''));
     return ['docno', 'ticket', 'passenger', 'sector', 'debit', 'credit', 'balance', 'narration'].every(k => h.includes(k));
   },
-  parse: (rows, headers, defaultCurrency): ParserResult => {
+  parse: (rows, headers, defaultCurrency, _defaultSource, preamble): ParserResult => {
     const errors: string[] = [], warnings: string[] = [], result: ParsedRow[] = [];
+    /* 26 Nov 2026: a statement of another agency's account came in the same
+       layout - three hotels and two receipts that would have gone into NSA's
+       wallet as ours. */
+    const other = otherClient(preamble ?? []);
+    if (other) warnings.push(`NOT OUR ACCOUNT: this statement is for "${other}". Do not import it unless you are sure these are our tickets.`);
     const i = {
       date: col(headers, 'Date'), file: col(headers, 'File No'), doc: col(headers, 'Doc No'), ticket: col(headers, 'Ticket'),
       pnr: col(headers, 'PNR'), issue: col(headers, 'Issue Date'), lpo: col(headers, 'LPO No'), pax: col(headers, 'Passenger'),

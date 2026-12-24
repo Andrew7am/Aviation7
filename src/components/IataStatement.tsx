@@ -8,11 +8,12 @@ import { calcVendorBalance } from '../core/helpers/walletMath';
 import { walletReference } from '../core/config/appSettings';
 import { airlineName } from '../core/config/airlines';
 import { searchSerial } from '../core/helpers/ticketIdentity';
+import { localToday } from '../core/helpers/walletOrder';
 
 const xlsx = () => import('xlsx');
 const fmt = (n: number) => n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const money = (n: number) => (n ? fmt(n) : '');
-const today = () => new Date().toISOString().slice(0, 10);
+const today = localToday;
 const many = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 
 /**

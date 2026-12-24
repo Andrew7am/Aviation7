@@ -7,6 +7,7 @@ import { knownSources } from '../core/config/sources';
 import { CABIN_LABEL, type Cabin } from '../core/helpers/cabinClass';
 import { splitTicketNo } from '../core/helpers/ticketIdentity';
 import { airlineName } from '../core/config/airlines';
+import { localToday } from '../core/helpers/walletOrder';
 import { PlusCircle, AlertTriangle } from 'lucide-react';
 import { Dialog, DialogClose } from './ui/Dialog';
 
@@ -64,7 +65,7 @@ export const ManualEntry: React.FC<ManualEntryProps> = ({
   const [pax, setPax]         = useState('');
   const [route, setRoute]     = useState('');
   const [airline, setAirline] = useState('');
-  const [date, setDate]       = useState(new Date().toISOString().split('T')[0]);
+  const [date, setDate]       = useState(localToday);
   const [amount, setAmount]   = useState('');
   const [reqNum, setReqNum]   = useState('');
   const [cabin, setCabin]     = useState('');

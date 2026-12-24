@@ -22,6 +22,7 @@
 import type { Ticket } from '../../types';
 import { vendorCurrency } from './sourceCurrency';
 import { HOME_CURRENCIES } from './homeCurrency';
+import { localToday } from './walletOrder';
 
 export const USD_TO_AED = 3.67;
 /** A riyal in dirhams, at the 1.02 riyals to the dirham the app adds them up
@@ -81,5 +82,5 @@ export async function inDirhams<T extends Partial<Ticket>>(
   if (!from) return t;
   if (from === 'USD') return convertAt(t, USD_TO_AED);
   if (from === 'SAR') return convertAt(t, SAR_TO_AED);
-  return convertAt(t, await rateFor(from, t.date || new Date().toISOString().slice(0, 10)));
+  return convertAt(t, await rateFor(from, t.date || localToday()));
 }

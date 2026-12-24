@@ -14,6 +14,7 @@ import {
 import { DocumentCheck, type VoidDropped } from './DocumentCheck';
 import type { Reprice } from '../core/helpers/statementAgainstBooks';
 import { BalanceRange } from './BalanceRange';
+import { localToday } from '../core/helpers/walletOrder';
 import type { InvoiceNoFill } from '../core/helpers/statementInvoiceNos';
 
 /**
@@ -44,7 +45,7 @@ const fmt = (n: number) =>
 /** A balance the way the vendor prints it: Cr in our favour, Dr against. */
 const drCr = (n: number) => `${fmt(n)} ${n < 0 ? 'Dr' : 'Cr'}`;
 
-const today = () => new Date().toISOString().slice(0, 10);
+const today = localToday;
 
 interface Props {
   statements: VendorStatement[];

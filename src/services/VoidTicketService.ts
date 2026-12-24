@@ -61,7 +61,7 @@ export class VoidTicketService {
   async list(): Promise<VoidTicket[]> {
     const rows = await fetchAllRows<Row>((from, to) =>
       supabase.from('void_tickets').select('*')
-        .order('date', { ascending: false }).range(from, to));
+        .order('date', { ascending: false }).order('id').range(from, to));
     return rows.map(rowTo);
   }
 

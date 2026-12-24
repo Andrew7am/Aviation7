@@ -44,7 +44,7 @@ export const FlyAdealDXBParser: VendorParser = {
       // No "today" fallback here — a blank date must stay deterministically
       // blank, or duplicate detection (which keys on date) silently breaks
       // for this row on every future re-import.
-      result.push({ticketNo:ticketId,pnr:hasPnr?pnr:'',passengerName:cleanPax(cell(row,iPax)),date:(cell(row,iDate)||'').split('T')[0],amount:amt<0?amt:amt,totalDoc:Math.abs(amt),commission:0,reqNum:req,vendorReference:cell(row,iReq),status:voided?'VOID':(amt<0?'REFUND':'ISSUE'),currency});
+      result.push({ticketNo:ticketId,pnr:hasPnr?pnr:'',passengerName:cleanPax(cell(row,iPax)),date:parseDate(cell(row,iDate)),amount:amt<0?amt:amt,totalDoc:Math.abs(amt),commission:0,reqNum:req,vendorReference:cell(row,iReq),status:voided?'VOID':(amt<0?'REFUND':'ISSUE'),currency});
     });
     return {rows:result,errors,warnings};
   },

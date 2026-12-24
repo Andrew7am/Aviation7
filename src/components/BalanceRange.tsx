@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { balanceOverRange, Payment } from '../core/helpers/statementMath';
 import { runningStatement } from '../core/helpers/runningStatement';
+import { localToday } from '../core/helpers/walletOrder';
 
 const xlsx = () => import('xlsx');
 
@@ -27,7 +28,7 @@ const fmt = (n: number) =>
   Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const drCr = (n: number) => `${fmt(n)} ${n < 0 ? 'Dr' : 'Cr'}`;
 
-const today = () => new Date().toISOString().slice(0, 10);
+const today = localToday;
 const monthStart = () => today().slice(0, 8) + '01';
 
 interface Props {
@@ -272,6 +273,13 @@ export const BalanceRange: React.FC<Props> = ({
               <Info className="w-3.5 h-3.5 mt-0.5 shrink-0" />
               <span>{r.anchorLabel}</span>
             </div>
+
+            {r.notCharged > 0 && (
+              <div className="bg-slate-50 border border-slate-200 rounded px-4 py-2 text-xs text-slate-500">
+                {r.notCharged} {vendor} row(s) in these dates are not in this balance:{' '}
+                {r.openedOn ? `they are dated before the balance was opened on ${r.openedOn}, or were paid by card.` : 'they were paid by card.'}
+              </div>
+            )}
 
             {r.undated > 0 && (
               <div className="bg-slate-50 border border-slate-200 rounded px-4 py-2 text-xs text-slate-500">

@@ -77,11 +77,15 @@ async function fetchNames(token: string): Promise<Record<string, string>> {
   return names;
 }
 
+/** What names one row of each table: pages with no fixed order can repeat a row and lose another. */
+const ROW_KEY: Record<string, string[]> = { airtable_tickets: ['record_id'], ticket_exchanges: ['ticket_no', 'replaced_ticket', 'source', 'period'] };
 async function selectAll<T>(db: SupabaseClient, table: string, cols: string, filter?: (q: any) => any): Promise<T[]> {
   const out: T[] = [];
   for (let from = 0; ; from += 1000) {
-    let q = db.from(table).select(cols).range(from, from + 999);
+    let q: any = db.from(table).select(cols);
     if (filter) q = filter(q);
+    for (const k of ROW_KEY[table] ?? ['id']) q = q.order(k);
+    q = q.range(from, from + 999);
     const { data, error } = await q;
     if (error) throw new Error(`${table}: ${error.message}`);
     out.push(...((data ?? []) as T[]));

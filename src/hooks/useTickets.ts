@@ -3,8 +3,8 @@ import { Ticket } from '../types';
 import { TicketService } from '../services/TicketService';
 import { inDirhams } from '../core/helpers/toDirhams';
 import { rateToDirhams } from '../services/fxRates';
-import { applyTicketChanges, type TicketChange } from '../core/helpers/applyTicketChanges';
-import { detectDuplicates, mergeImported } from '../core/ImportEngine';
+import { applyTicketChanges, undoEdit, type TicketChange } from '../core/helpers/applyTicketChanges';
+import { detectDuplicates, mergeImported, type InvoiceConfirmed } from '../core/ImportEngine';
 
 export function useTickets(userId: string) {
   const [tickets, setTickets] = useState<Ticket[]>([]);
@@ -46,23 +46,40 @@ export function useTickets(userId: string) {
   }, [userId]);
 
   /** Optimistic patch — mutate local state immediately so the UI reflects
-   *  the change without waiting on Supabase realtime + full refetch. If the
-   *  DB write fails, the eventual refetch (or next successful mutation)
-   *  restores truth. */
+   *  the change without waiting on Supabase realtime + full refetch. */
   const patchLocal = (mutator: (t: Ticket) => Ticket | null, matchIds?: Set<string>) => {
     setTickets(prev => prev.map(t => (matchIds && !matchIds.has(t.id)) ? t : (mutator(t) ?? t)));
   };
 
+  /** The change on screen now, then saved - and put back as it was when the
+   *  database refuses it. A refused write used to stay on screen as done
+   *  until the next full read, which is up to a day away. Only what this
+   *  change wrote is put back (undoEdit): an edit saved meanwhile stays. */
+  const patchAndSave = async <R,>(ids: string[], mutator: (t: Ticket) => Ticket, save: () => Promise<R>): Promise<R> => {
+    const idSet = new Set(ids);
+    const was = new Map(tickets.filter(t => idSet.has(t.id)).map(t => [t.id, t]));
+    patchLocal(mutator, idSet);
+    try { return await save(); }
+    catch (e) {
+      patchLocal(t => { const w = was.get(t.id); return w ? undoEdit(t, w, mutator(w)) : t; }, idSet);
+      throw e;
+    }
+  };
+
   const deleteTicket = async (id: string) => {
+    const was = tickets.find(t => t.id === id);
     setTickets(prev => prev.filter(t => t.id !== id));
-    await svc.delete(id);
+    try { await svc.delete(id); }
+    catch (e) { if (was) setTickets(prev => prev.some(t => t.id === id) ? prev : detectDuplicates([...prev, was])); throw e; }
   };
 
   /** Any foreign currency goes in as dirhams, its own figure kept (toDirhams.ts). */
   const addManualTicket = async (entered: Ticket) => {
     const ticket = await inDirhams(entered, rateToDirhams);
-    setTickets(prev => detectDuplicates([...prev, ticket]));
+    // Saved first: a ticket the database refused is not in the books, and
+    // must not sit in the list as if it were.
     await svc.addManual(ticket);
+    setTickets(prev => prev.some(t => t.id === ticket.id) ? prev : detectDuplicates([...prev, ticket]));
     return ticket;
   };
 
@@ -84,58 +101,42 @@ export function useTickets(userId: string) {
     fresh:       Ticket[],
     updates:     Ticket[] = [],
     settlements: Ticket[] = [],
+    confirmed:   InvoiceConfirmed[] = [],
   ) => {
-    setTickets(prev => detectDuplicates(mergeImported(prev, fresh, updates, settlements)));
+    setTickets(prev => detectDuplicates(mergeImported(prev, fresh, updates, settlements, confirmed)));
   };
 
   const updateReqNum = async (id: string, req: string) => {
-    patchLocal(t => ({ ...t, reqNum: req }), new Set([id]));
-    await svc.updateReqNum(id, req);
+    await patchAndSave([id], t => ({ ...t, reqNum: req }), () => svc.updateReqNum(id, req));
   };
 
   const updateTicket = async (id: string, patch: Partial<Ticket>) => {
-    patchLocal(t => ({ ...t, ...patch }), new Set([id]));
-    await svc.updateFields(id, patch);
+    await patchAndSave([id], t => ({ ...t, ...patch }), () => svc.updateFields(id, patch));
   };
 
   const bulkUpdateReqNum = async (ids: string[], req: string) => {
-    const idSet = new Set(ids);
-    patchLocal(t => ({ ...t, reqNum: req }), idSet);
-    await svc.bulkUpdateReqNum(ids, req);
+    await patchAndSave(ids, t => ({ ...t, reqNum: req }), () => svc.bulkUpdateReqNum(ids, req));
   };
 
   const updateClosed = async (id: string, closed: boolean) => {
-    patchLocal(t => ({ ...t, closed }), new Set([id]));
-    await svc.updateClosed(id, closed);
+    await patchAndSave([id], t => ({ ...t, closed }), () => svc.updateClosed(id, closed));
   };
 
   const bulkUpdateClosed = async (ids: string[], closed: boolean) => {
-    const idSet = new Set(ids);
-    patchLocal(t => ({ ...t, closed }), idSet);
-    await svc.bulkUpdateClosed(ids, closed);
+    await patchAndSave(ids, t => ({ ...t, closed }), () => svc.bulkUpdateClosed(ids, closed));
   };
 
   /** Close or reopen for an account allowed to for its own offices only. If
    *  the database refuses, the screen is put back the way it was. */
   const setClosedByOffice = async (ids: string[], closed: boolean) => {
-    const idSet = new Set(ids);
-    const was = new Map(tickets.filter(t => idSet.has(t.id)).map(t => [t.id, t.closed]));
-    patchLocal(t => ({ ...t, closed }), idSet);
-    try {
-      return await svc.setClosedByOffice(ids, closed);
-    } catch (e) {
-      patchLocal(t => ({ ...t, closed: was.get(t.id) ?? t.closed }), idSet);
-      throw e;
-    }
+    return patchAndSave(ids, t => ({ ...t, closed }), () => svc.setClosedByOffice(ids, closed));
   };
 
   /** Take a close (or reopen) back off the tickets it actually moved.
    *  Local state is patched under the same guard the server applies, so the
    *  screen never briefly shows a ticket the undo deliberately left alone. */
   const revertClosed = async (ids: string[], from: boolean, to: boolean) => {
-    const idSet = new Set(ids);
-    patchLocal(t => (t.closed === from ? { ...t, closed: to } : t), idSet);
-    return svc.revertClosed(ids, from, to);
+    return patchAndSave(ids, t => (t.closed === from ? { ...t, closed: to } : t), () => svc.revertClosed(ids, from, to));
   };
 
   const missingReq = tickets.filter(t => !t.reqNum && t.status !== 'FUND');

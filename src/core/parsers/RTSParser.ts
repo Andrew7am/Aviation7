@@ -56,7 +56,10 @@ export const RTSParser: VendorParser = {
     const iIssued = headers.findIndex(c => (c || '').trim().toLowerCase() === 'date');
     const iBooked = col(headers,'PNR creation date');
     const iAmt = col(headers,'Total'); const iStatus = col(headers,'Action');
-    const iComm = col(headers,'Commission','commission');
+    /* Their "Commission" is a PERCENTAGE (25), what the airline gives RTS;
+       "Total" is what RTS charges us, whole. Read as money it wrote 25.00 of
+       commission on a 3,140.00 ticket (KSACO363, 17 tickets of May 2026)
+       that nobody ever paid us, so nothing is read from it. */
     // RTS ships a Route column listing the journey a sector at a time
     // ("MCT-RUH;RUH-MCT"). It was never read, so every RTS ticket landed with
     // no itinerary — and no way to tell a domestic trip from an international
@@ -89,7 +92,7 @@ export const RTSParser: VendorParser = {
       const rtsParts = rawTk.split('-');
       const cleanRTS = rtsParts.length >= 3 ? rtsParts.slice(0, -1).join('-') : rawTk;
       const tkClean = cleanTk(cleanRTS); const ac = airlineCode(cleanRTS);
-      const amt = num(cell(row,iAmt)); const comm = num(cell(row,iComm));
+      const amt = num(cell(row,iAmt));
       const normSt = normalizeStatus(cell(row,iStatus));
       // Zero total with no explicit status = cancelled/void row (RTS sometimes
       // emits these for cancellations without a status marker). Treat as VOID.
@@ -109,7 +112,7 @@ export const RTSParser: VendorParser = {
         date: parseDate(cell(row, iIssued !== -1 && cell(row, iIssued) ? iIssued : iBooked)),
         amount: finalAmt,
         totalDoc: Math.abs(finalAmt),
-        commission: comm,
+        commission: 0,
         reqNum: rtsReq,
         vendorReference: cell(row,iReq),
         status,
@@ -153,7 +156,7 @@ function parseGeneral(rows: string[][], headers: string[], defaultCurrency: Supp
   const iTicketed = exact('ticketing date'), iVoided = exact('void date'), iRefunded = exact('refund date');
   const iReissued = exact('reissue date'), iBooked = exact('pnr creation date');
   const iTotal = exact('total') !== -1 ? exact('total') : exact('grand total');
-  const iRefund = exact('refund'), iComm = exact('commission');
+  const iRefund = exact('refund');
   const iReq = findExplicitReqColumn(headers);
   const at = (row: string[], i: number) => (i >= 0 ? cell(row, i) : '');
   const office = officeOf(headers);
@@ -181,7 +184,7 @@ function parseGeneral(rows: string[][], headers: string[], defaultCurrency: Supp
       passengerName: cleanPax(at(row, iPax)),
       airlineCode: airlineCode(cleanRTS),
       route: iRoute !== -1 ? extractRoute(at(row, iRoute)) : '',
-      commission: num(at(row, iComm)),
+      commission: 0,   // a percentage here too, and RTS's own
       reqNum: req,
       vendorReference: at(row, iReq),
       currency: resolveCurrency(row, headers, defaultCurrency),

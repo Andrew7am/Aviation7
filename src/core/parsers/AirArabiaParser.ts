@@ -5,6 +5,14 @@ import { parseDate } from '../helpers/parseDate';
 import { SupportedCurrency } from '../helpers/resolveCurrency';
 import { normalizeStatus } from '../helpers/normalizeStatus';
 
+/** "8.7063563E7" -> "87063563". '' for one Excel rounded: it names nothing. */
+export const movementNo = (raw: string): string => {
+  const s = (raw || '').trim();
+  if (/^\d{6,}$/.test(s)) return s;
+  const m = /^(\d)(?:\.(\d+))?E\+?(\d+)$/i.exec(s);
+  return m && (m[2] ?? '').length >= 4 ? String(Math.round(Number(s))) : '';
+};
+
 export const AirArabiaParser: VendorParser = {
   id: 'AIRARABIA', name: 'AirArabia',
   detect: (headers) => {
@@ -21,11 +29,19 @@ export const AirArabiaParser: VendorParser = {
     const iPNR = col(headers,'Remarks'); const iPax = col(headers,'Custmoner name','Customer name','customer name');
     const iDate = col(headers,'Transaction date','Transaction Date');
     const iDebit = col(headers,'Debit Amount','debit amount');
+    const iCredit = col(headers,'Credit Amount','credit amount');
     const iReq = pickReqColumn(headers, col(headers,'Request Number'));
+    const iRef = col(headers,'Reference Code');
+    const lines = new Map<string, number>();
     rows.forEach((row,idx) => {
-      const debit = numNoText(cell(row,iDebit)); const credit = numNoText(cell(row,iDebit+1));
+      /* Credits are printed NEGATIVE - "0,-2,882.30,6E3M6D" - and read as
+         "not above nought" each one went in as a sale of 0.00: the refund
+         was lost and nothing said so (their reports of 27 Jul and 9 Aug
+         2026). The column says it is a credit; the sign adds nothing. */
+      const debit = numNoText(cell(row,iDebit)); const credit = Math.abs(numNoText(cell(row,iCredit!==-1?iCredit:iDebit+1)));
       if (debit===0&&credit===0) return;
       if (credit>0&&debit===0&&!cell(row,iTicket)&&!cell(row,iPNR)) {
+        warnings.push(`Row ${idx+2}: AirArabia - a credit of ${credit.toFixed(2)} with no ticket or booking was read as a top-up; check it is one`);
         result.push({ticketNo:`AIRARABIA_FUND_${rowContentId(row)}`,pnr:'',passengerName:'BALANCE TOP-UP',date:parseDate(cell(row,iDate)),amount:credit,totalDoc:credit,commission:0,reqNum:'',status:'FUND',currency:defaultCurrency,isTopUp:true});
         return;
       }
@@ -37,11 +53,21 @@ export const AirArabiaParser: VendorParser = {
       if (!tkRaw&&!pnr) warnings.push(`Row ${idx+2}: AirArabia - no ticket/PNR reference, using placeholder`);
       const ticketId = tkRaw||pnr||`AIRARABIA_NOREF_${rowContentId(row)}`;
       const normSt = normalizeStatus(cell(row,col(headers,'Status','status')));
-      const status = normSt !== 'UNKNOWN' ? normSt : (credit>0&&debit===0?'REFUND':'ISSUE');
+      // A line with only a credit gives money back, whatever its status says.
+      const status = normSt==='VOID' ? normSt : (credit>0&&debit===0) ? 'REFUND' : normSt !== 'UNKNOWN' ? normSt : 'ISSUE';
       const amt = status==='REFUND'?-Math.abs(credit||debit):debit;
       const req = resolveReq(cell(row,iReq));
+      /* Their own number for the movement, which is what tells two seats at
+         one fare from one line read twice. Excel cuts it to "8.63E+07". */
+      const movement = movementNo(cell(row,iRef));
+      const ref = movement || cell(row,iReq);
+      if (!movement) {
+        const same = `${ticketId}|${amt}|${cell(row,iDate)}`;
+        lines.set(same, (lines.get(same) ?? 0) + 1);
+        if (lines.get(same) === 2) warnings.push(`Row ${idx+2}: ${ticketId} is on this report more than once at ${amt.toFixed(2)} on one day, with no reference number to tell them apart (Excel cuts them short). Only one goes in - if they are two passengers, import the file as Air Arabia sent it, not opened and saved.`);
+      }
       if (!req) warnings.push(`Ticket ${ticketId}: Missing Req Num`);
-      result.push({ticketNo:ticketId,pnr,passengerName:cleanPax(cell(row,iPax)),airlineCode:airlineCode(tkRaw),date:parseDate(cell(row,iDate)),amount:amt,totalDoc:Math.abs(amt),commission:0,reqNum:req,vendorReference:cell(row,iReq),status,currency:defaultCurrency});
+      result.push({ticketNo:ticketId,pnr,passengerName:cleanPax(cell(row,iPax)),airlineCode:airlineCode(tkRaw),date:parseDate(cell(row,iDate)),amount:amt,totalDoc:Math.abs(amt),commission:0,reqNum:req,vendorReference:ref,status,currency:defaultCurrency});
     });
     return {rows:result,errors,warnings};
   },

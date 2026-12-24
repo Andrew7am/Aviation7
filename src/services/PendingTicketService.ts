@@ -103,7 +103,7 @@ export class PendingTicketService {
       try {
         const rows = await fetchAllRows<Row>((from, to) =>
           supabase.from('pending_tickets').select('*')
-            .order('created_at', { ascending: false }).range(from, to)
+            .order('created_at', { ascending: false }).order('id').range(from, to)
         );
         if (!cancelled) onData(rows.map(rowTo));
       } catch (e) { console.error('pending_tickets error', e); }

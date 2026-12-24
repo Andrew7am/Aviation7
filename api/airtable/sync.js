@@ -61,51 +61,62 @@ function parseGrid(text) {
 }
 
 // src/core/helpers/parseDate.ts
-function parseDate(raw, order = "mdy") {
+var MONTHS = [
+  "january",
+  "february",
+  "march",
+  "april",
+  "may",
+  "june",
+  "july",
+  "august",
+  "september",
+  "october",
+  "november",
+  "december"
+];
+var monthOf = (w) => {
+  const s = w.toLowerCase();
+  return s.length < 3 ? 0 : MONTHS.findIndex((m) => m.startsWith(s)) + 1;
+};
+var pad = (n) => String(n).padStart(2, "0");
+var ymd = (y, m, d) => {
+  if (!(m >= 1 && m <= 12 && d >= 1)) return "";
+  return d <= new Date(Date.UTC(y, m, 0)).getUTCDate() ? `${String(y).padStart(4, "0")}-${pad(m)}-${pad(d)}` : "";
+};
+var fullYear = (y) => y.length === 2 ? 2e3 + Number(y) : Number(y);
+var yearFor = (m, d, now = /* @__PURE__ */ new Date()) => {
+  const y = now.getFullYear();
+  return Date.UTC(y, m - 1, d) - Date.UTC(y, now.getMonth(), now.getDate()) > 31 * 864e5 ? y - 1 : y;
+};
+function parseDate(raw, order, now) {
   if (raw === null || raw === void 0 || raw === "") return "";
-  const s = String(raw).trim();
+  let s = String(raw).trim();
   if (!s || s === "0") return "";
   const serial3 = Number(s);
   if (!isNaN(serial3) && serial3 >= 1e4 && serial3 < 6e4)
-    return new Date((serial3 - 25569) * 864e5).toISOString().split("T")[0];
-  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.substring(0, 10);
-  if (s.includes("T")) return s.split("T")[0];
-  if (/^\d{1,2}-[A-Za-z]{3}(-\d{2,4})?$/.test(s)) {
-    const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
-    const parts = s.split("-");
-    const mi = MONTHS.indexOf(parts[1].toLowerCase());
-    if (mi !== -1) {
-      const yr = parts[2] ? parts[2].length === 2 ? `20${parts[2]}` : parts[2] : (/* @__PURE__ */ new Date()).getFullYear().toString();
-      const day = parts[0].padStart(2, "0");
-      if (Number(day) >= 1 && Number(day) <= 31) {
-        return `${yr}-${String(mi + 1).padStart(2, "0")}-${day}`;
-      }
-    }
+    return new Date(Math.floor(serial3 - 25569) * 864e5).toISOString().split("T")[0];
+  let m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})(?!\d)/);
+  if (m) return ymd(+m[1], +m[2], +m[3]);
+  s = s.replace(/[\s,T]+\d{1,2}:\d{2}.*$/i, "").trim();
+  m = s.match(/^(\d{4})[/.](\d{1,2})[/.](\d{1,2})$/) ?? s.match(/^((?:19|20)\d{2})(\d{2})(\d{2})$/);
+  if (m) return ymd(+m[1], +m[2], +m[3]);
+  m = s.match(/^(\d{1,2})[\s\-/.]*([A-Za-z]{3,9})\.?(?:[\s\-/.,]*(\d{4}|\d{2}))?$/);
+  let mon = m ? monthOf(m[2]) : 0;
+  if (m && mon) return ymd(m[3] ? fullYear(m[3]) : yearFor(mon, +m[1], now), mon, +m[1]);
+  m = s.match(/^([A-Za-z]{3,9})\.?[\s\-/.]*(\d{1,2})(?:st|nd|rd|th)?[\s\-/.,]+(\d{4}|\d{2})$/);
+  mon = m ? monthOf(m[1]) : 0;
+  if (m && mon) return ymd(fullYear(m[3]), mon, +m[2]);
+  m = s.match(/^(\d{1,2})\.(\d{1,2})\.(\d{4}|\d{2})$/);
+  if (m) return ymd(fullYear(m[3]), +m[2], +m[1]);
+  m = s.match(/^(\d{1,2})([/-])(\d{1,2})\2(\d{4}|\d{2})$/);
+  if (m) {
+    const y = fullYear(m[4]), a = +m[1], b = +m[3];
+    return (order ?? (m[2] === "-" ? "dmy" : "mdy")) === "dmy" ? ymd(y, b, a) || ymd(y, a, b) : ymd(y, a, b) || ymd(y, b, a);
   }
-  if (/^\d{1,2}\.\d{1,2}\.\d{2,4}$/.test(s)) {
-    const [d, m, y] = s.split(".");
-    const yr = y.length === 2 ? `20${y}` : y;
-    const dn = Number(d), mn = Number(m);
-    if (dn >= 1 && dn <= 31 && mn >= 1 && mn <= 12) {
-      return `${yr}-${String(mn).padStart(2, "0")}-${String(dn).padStart(2, "0")}`;
-    }
-  }
-  if (/^\d{1,2}\/\d{1,2}\/\d{2,4}$/.test(s)) {
-    const [a, b, y] = s.split("/");
-    const [m, d] = order === "dmy" ? [b, a] : [a, b];
-    const yr = y.length === 2 ? `20${y}` : y;
-    const parsed = /* @__PURE__ */ new Date(`${yr}-${m.padStart(2, "0")}-${d.padStart(2, "0")}`);
-    if (!isNaN(parsed.getTime())) return parsed.toISOString().split("T")[0];
-  }
-  if (/^\d{2}\/\d{2}\/\d{4}$/.test(s)) {
-    const [d, m, y] = s.split("/");
-    const parsed = /* @__PURE__ */ new Date(`${y}-${m}-${d}`);
-    if (!isNaN(parsed.getTime())) return parsed.toISOString().split("T")[0];
-  }
-  if (/^-?\d+(\.\d+)?$/.test(s)) return "";
+  if (/^-?\d+(\.\d+)?$/.test(s) || !/\d{4}/.test(s)) return "";
   const fallback = new Date(s);
-  if (!isNaN(fallback.getTime())) return fallback.toISOString().split("T")[0];
-  return "";
+  return isNaN(fallback.getTime()) ? "" : ymd(fallback.getFullYear(), fallback.getMonth() + 1, fallback.getDate());
 }
 
 // src/core/parsers/teamSheet.ts
@@ -3347,11 +3358,14 @@ async function fetchNames(token) {
       names[r.id] = String(r.fields[field] ?? "");
   return names;
 }
+var ROW_KEY = { airtable_tickets: ["record_id"], ticket_exchanges: ["ticket_no", "replaced_ticket", "source", "period"] };
 async function selectAll(db, table, cols, filter) {
   const out = [];
   for (let from = 0; ; from += 1e3) {
-    let q = db.from(table).select(cols).range(from, from + 999);
+    let q = db.from(table).select(cols);
     if (filter) q = filter(q);
+    for (const k of ROW_KEY[table] ?? ["id"]) q = q.order(k);
+    q = q.range(from, from + 999);
     const { data, error } = await q;
     if (error) throw new Error(`${table}: ${error.message}`);
     out.push(...data ?? []);
@@ -3997,9 +4011,10 @@ function requestNet(req, currency, books, sheet, voided = []) {
   for (const r of sheet) {
     if (!reqTokensOf(r.req_num || "").includes(want) || !SHEET_ISSUED.test(r.status ?? "")) continue;
     if ((r.currency || "").toUpperCase() !== currency || !r.net_cost || r.net_cost <= 0) continue;
-    if (!r.serials.length || r.serials.some((s) => held2.has(ticketMatchKey(s)))) continue;
-    if (r.serials.every((s) => gone.has(ticketMatchKey(s)))) continue;
-    fromSheet += r.net_cost;
+    const all = [...new Set(r.serials.map((s) => ticketMatchKey(s)).filter(Boolean))];
+    const left = all.filter((s) => !held2.has(s) && !gone.has(s));
+    if (!left.length) continue;
+    fromSheet += r.net_cost * left.length / all.length;
     docs++;
   }
   return { total: r24(fromBooks + fromSheet), fromBooks: r24(fromBooks), fromSheet: r24(fromSheet), refunded: r24(refunded), docs };

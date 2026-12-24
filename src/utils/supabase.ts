@@ -31,13 +31,19 @@ const PAGE_SIZE = 1000;
  * this app must page through with .range() instead of relying on a single
  * select(), or rows past the cap silently vanish from the UI.
  *
+ * `query` must carry an .order() on a UNIQUE column. The pages are separate
+ * requests, and with no order - or one that ties, a hundred rows synced in
+ * the same second - the database may deal the rows out differently each
+ * time: one twice, another not at all, and no error either way.
+ *
  * `query` builds everything EXCEPT .range() (filters, .eq(), .order(), ...);
  * this helper appends .range() and keeps requesting pages until one comes
  * back short of PAGE_SIZE.
  */
 export async function fetchAllRows<T>(
   query: (from: number, to: number) =>
-    PromiseLike<{ data: T[] | null; error: { message: string } | null; count?: number | null }>
+    PromiseLike<{ data: T[] | null; error: { message: string } | null; count?: number | null }>,
+  again = false,
 ): Promise<T[]> {
   const first = await query(0, PAGE_SIZE - 1);
   if (first.error) throw new Error(first.error.message);
@@ -66,6 +72,10 @@ export async function fetchAllRows<T>(
       if (r.error) throw new Error(r.error.message);
       rest.push(r.data ?? []);
     }
+    /* Fewer than the server counted: rows left while the pages were read,
+       and the ones after them moved up across a page already taken. */
+    const got = head.length + rest.reduce((n, p) => n + p.length, 0);
+    if (got < total && !again) return fetchAllRows(query, true);
   } else {
     const BATCH = 6;
     for (let from = PAGE_SIZE; ; from += PAGE_SIZE * BATCH) {

@@ -102,7 +102,7 @@ export const VendorBalances: React.FC<VendorBalancesProps> = ({
    * it. Clearing the field charges every ticket the vendor ever issued, which
    * is right for a wallet that opened with the data itself.
    */
-  const [openingDate, setOpeningDate] = useState(new Date().toISOString().slice(0, 10));
+  const [openingDate, setOpeningDate] = useState(localToday);
 
   // Top-up modal state
   const [topUpAmount, setTopUpAmount] = useState('');

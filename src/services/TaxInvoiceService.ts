@@ -88,6 +88,9 @@ const beats = (a: number[], b: number[]) => {
   return false;
 };
 
+/** What a copy is called while the one replacing it goes in. */
+const aside = (invoiceNo: string) => `${invoiceNo}~old`;
+
 const nullDate = (d: string) => (d && /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : null);
 
 export class TaxInvoiceService {
@@ -96,13 +99,13 @@ export class TaxInvoiceService {
   async list(vendor?: string): Promise<StoredInvoice[]> {
     const invoices = await fetchAllRows<InvoiceRow>((from, to) => {
       const q = supabase.from('tax_invoices').select('*')
-        .order('invoice_date', { ascending: false }).range(from, to);
+        .order('invoice_date', { ascending: false }).order('id').range(from, to);
       return vendor ? q.eq('vendor', vendor) : q;
     });
     if (!invoices.length) return [];
 
     const lines = await fetchAllRows<LineRow>((from, to) =>
-      supabase.from('tax_invoice_lines').select('*').range(from, to));
+      supabase.from('tax_invoice_lines').select('*').order('id').range(from, to));
 
     const byInvoice = new Map<string, LineRow[]>();
     for (const l of lines) {
@@ -168,125 +171,175 @@ export class TaxInvoiceService {
     const wanted = [...best.values()];
     if (!wanted.length) return { saved: [], alreadyHeld: [], upgraded: [] };
 
-    const { data: existing } = await supabase
+    const numbers = wanted.map(r => r.invoice.invoice);
+    const { data: existing, error: heldErr } = await supabase
       .from('tax_invoices')
       .select('id, invoice_no, their_serial, is_tax_invoice, total, net, vat')
-      .eq('vendor', vendor).in('invoice_no', wanted.map(r => r.invoice.invoice));
+      .eq('vendor', vendor).in('invoice_no', [...numbers, ...numbers.map(aside)]);
+    // Read as "nothing on file", a failed read would write every one again.
+    if (heldErr) throw heldErr;
     const held = new Map((existing ?? []).map(e => [e.invoice_no, e]));
+
 
     // How many tickets each one on file already names. Without this the
     // comparison below would rate every stored invoice as naming none, and
     // so re-import the whole folder on every upload.
     const heldLines = new Map<string, number>();
     if (held.size) {
-      const { data: ls } = await supabase.from('tax_invoice_lines')
+      const { data: ls, error: lsErr } = await supabase.from('tax_invoice_lines')
         .select('invoice_id').in('invoice_id', [...held.values()].map(e => e.id));
+      if (lsErr) throw lsErr;
       for (const l of ls ?? [])
         heldLines.set(l.invoice_id, (heldLines.get(l.invoice_id) ?? 0) + 1);
     }
 
+    /* A replacement cut off half way - the page closed, the clean-up refused -
+       left the old copy under its set-aside number. Where the new one is
+       there whole, the old one only has to go; where it is not, the old one
+       is still the invoice on file and takes its number back. */
+    const linesOf = (id: string) => heldLines.get(id) ?? 0;
+    const leftOver: string[] = [];
+    for (const no of numbers) {
+      const old = held.get(aside(no)), now = held.get(no);
+      if (!old) continue;
+      if (now && linesOf(now.id) >= linesOf(old.id)) { leftOver.push(old.id); continue; }
+      if (now) await this.remove(now.id);
+      const { error } = await supabase.from('tax_invoices').update({ invoice_no: no }).eq('id', old.id);
+      if (error) throw error;
+      held.delete(aside(no));
+      held.set(no, { ...old, invoice_no: no });
+    }
+    const clearAway = async (ids: string[], what: string) => {
+      if (!ids.length) return;
+      const { error } = await supabase.from('tax_invoices').delete().in('id', ids);
+      if (error) throw new Error(`Saved, but the copy it replaces is still on file (${what}). Upload the same file again to clear it: ${error.message}`);
+    };
+    await clearAway(leftOver, 'from an earlier upload');
+
     const alreadyHeld: string[] = [];
     const upgraded: string[] = [];
     const toWrite: ReadInvoice[] = [];
-    for (const r of wanted) {
-      const have = held.get(r.invoice.invoice);
-      if (!have) { toWrite.push(r); continue; }
-
-      /* Two final invoices under one INV number are two documents, not two
-         readings of one: 1654 corrected 1648, both INV264827, and read as
-         "already held" it was dropped. The new one takes the INV number the
-         statement bills; the old one stays on file by its serial until a
-         credit note cancels it. An older serial arriving late is ignored. */
-      if (have.is_tax_invoice && r.invoice.taxInvoice && have.their_serial && r.theirSerial
-          && have.their_serial !== r.theirSerial) {
-        if (!isLaterIssue(r.theirSerial, have.their_serial)) { alreadyHeld.push(r.invoice.invoice); continue; }
-        const { error } = await supabase.from('tax_invoices')
-          .update({ invoice_no: `IBK-${have.their_serial}` }).eq('id', have.id);
-        if (error) throw error;
-        toWrite.push(r);
-        continue;
+    /* Renamed while the new copy goes in, and what they were called: put back
+       if it does not. The old copy used to be deleted FIRST, so an insert the
+       database refused left the invoice and its tickets nowhere at all. */
+    const moved: { id: string; was: string }[] = [];
+    let invoiceRows: { id: string; [k: string]: unknown }[] = [];
+    const replaced: string[] = [];
+    const rename = async (id: string, was: string, to: string) => {
+      const { error } = await supabase.from('tax_invoices').update({ invoice_no: to }).eq('id', id);
+      if (error) throw error;
+      moved.push({ id, was });
+    };
+    const putBack = async () => {
+      for (const m of moved.reverse()) {
+        const { error } = await supabase.from('tax_invoices').update({ invoice_no: m.was }).eq('id', m.id);
+        if (error) console.error('tax invoice left under its set-aside number', m, error);
       }
+    };
+    try {
+      for (const r of wanted) {
+        const have = held.get(r.invoice.invoice);
+        if (!have) { toWrite.push(r); continue; }
 
-      /* What is on file is not automatically what to keep. A bundle read
-         first can hold the same invoice with no totals and no TAX INVOICE
-         heading, and the proper copy of it turn up in the next folder. A
-         document that calls itself a tax invoice supersedes one that does
-         not — that is the whole distinction being tracked. */
-      const mine = rank(r.invoice.taxInvoice, r.invoice.total, r.invoice.lines.length,
-                        r.invoice.subTotal, r.invoice.vat);
-      const theirs = rank(have.is_tax_invoice, have.total == null ? null : Number(have.total),
-                          heldLines.get(have.id) ?? 0,
-                          have.net == null ? null : Number(have.net),
-                          have.vat == null ? null : Number(have.vat));
-      if (!replace && !beats(mine, theirs)) { alreadyHeld.push(r.invoice.invoice); continue; }
-      /* The e-invoice for a printout is the same document made final. When
-         it prints no tickets of its own, the printout's list is still the
-         list it bills - and deleting the printout deleted it: 1625 and 1637
-         replaced INV261733 and INV261934 and left 105 tickets uncovered. */
-      let carried: ReadInvoice = r;
-      if (!r.invoice.lines.length && (heldLines.get(have.id) ?? 0) > 0) {
-        const { data: old } = await supabase.from('tax_invoice_lines').select('*').eq('invoice_id', have.id);
-        carried = { ...r, invoice: { ...r.invoice, lines: (old ?? []).map((l: LineRow) => ({
-          airline: l.airline_code ?? '', ticketNo: l.ticket_serial, passenger: l.passenger ?? '', sector: l.sector ?? '',
-          carrier: '', pnr: l.pnr ?? '', cabin: '', amount: l.amount == null ? null : Number(l.amount),
-          travelDate: l.travel_date ?? '', issueDate: l.issue_date ?? '' })) } };
+        /* Two final invoices under one INV number are two documents, not two
+           readings of one: 1654 corrected 1648, both INV264827, and read as
+           "already held" it was dropped. The new one takes the INV number the
+           statement bills; the old one stays on file by its serial until a
+           credit note cancels it. An older serial arriving late is ignored. */
+        if (have.is_tax_invoice && r.invoice.taxInvoice && have.their_serial && r.theirSerial
+            && have.their_serial !== r.theirSerial) {
+          if (!isLaterIssue(r.theirSerial, have.their_serial)) { alreadyHeld.push(r.invoice.invoice); continue; }
+          await rename(have.id, have.invoice_no, `IBK-${have.their_serial}`);
+          toWrite.push(r);
+          continue;
+        }
+
+        /* What is on file is not automatically what to keep. A bundle read
+           first can hold the same invoice with no totals and no TAX INVOICE
+           heading, and the proper copy of it turn up in the next folder. A
+           document that calls itself a tax invoice supersedes one that does
+           not — that is the whole distinction being tracked. */
+        const mine = rank(r.invoice.taxInvoice, r.invoice.total, r.invoice.lines.length,
+                          r.invoice.subTotal, r.invoice.vat);
+        const theirs = rank(have.is_tax_invoice, have.total == null ? null : Number(have.total),
+                            heldLines.get(have.id) ?? 0,
+                            have.net == null ? null : Number(have.net),
+                            have.vat == null ? null : Number(have.vat));
+        if (!replace && !beats(mine, theirs)) { alreadyHeld.push(r.invoice.invoice); continue; }
+        /* The e-invoice for a printout is the same document made final. When
+           it prints no tickets of its own, the printout's list is still the
+           list it bills - and deleting the printout deleted it: 1625 and 1637
+           replaced INV261733 and INV261934 and left 105 tickets uncovered. */
+        let carried: ReadInvoice = r;
+        if (!r.invoice.lines.length && (heldLines.get(have.id) ?? 0) > 0) {
+          const { data: old, error: oldErr } = await supabase.from('tax_invoice_lines').select('*').eq('invoice_id', have.id);
+          if (oldErr) throw oldErr;
+          carried = { ...r, invoice: { ...r.invoice, lines: (old ?? []).map((l: LineRow) => ({
+            airline: l.airline_code ?? '', ticketNo: l.ticket_serial, passenger: l.passenger ?? '', sector: l.sector ?? '',
+            carrier: '', pnr: l.pnr ?? '', cabin: '', amount: l.amount == null ? null : Number(l.amount),
+            travelDate: l.travel_date ?? '', issueDate: l.issue_date ?? '' })) } };
+        }
+        await rename(have.id, have.invoice_no, aside(have.invoice_no));
+        replaced.push(have.id);
+        if (!replace) upgraded.push(r.invoice.invoice);
+        toWrite.push(carried);
       }
-      // The lines go with it: `on delete cascade`.
-      await supabase.from('tax_invoices').delete().eq('id', have.id);
-      if (!replace) upgraded.push(r.invoice.invoice);
-      toWrite.push(carried);
-    }
-    if (!toWrite.length) return { saved: [], alreadyHeld, upgraded };
+      if (!toWrite.length) return { saved: [], alreadyHeld, upgraded };
 
-    const invoiceRows = toWrite.map(r => ({
-      id: uuidv4(),
-      user_id: this.userId,
-      vendor,
-      invoice_no: r.invoice.invoice,
-      their_serial: r.theirSerial || null,
-      invoice_date: nullDate(r.invoice.invoiceDate),
-      is_tax_invoice: r.invoice.taxInvoice,
-      currency,
-      net: r.invoice.subTotal,
-      vat: r.invoice.vat,
-      total: r.invoice.total,
-      layout: r.layout,
-      source_file: sourceFile || null,
-      qr: r.qr ?? null,
-      kind: r.kind ?? 'INVOICE',
-      against: r.against || null,
-    }));
-
-    const { error: invErr } = await supabase.from('tax_invoices').insert(invoiceRows);
-    if (invErr) throw invErr;
-
-    const lineRows = toWrite.flatMap((r, i) =>
-      // One row per document the invoice prints. A serial printed twice on the
-      // same invoice is the same fact stated twice, and the unique constraint
-      // would reject the pair, so it is de-duplicated on the way in.
-      [...new Map(r.invoice.lines.map(l => [l.ticketNo, l])).values()].map(l => ({
+      invoiceRows = toWrite.map(r => ({
         id: uuidv4(),
-        invoice_id: invoiceRows[i].id,
-        airline_code: l.airline || null,
-        ticket_serial: l.ticketNo,
-        passenger: l.passenger || null,
-        sector: l.sector || null,
-        pnr: l.pnr || null,
-        amount: l.amount,
-        travel_date: nullDate(l.travelDate),
-        issue_date: nullDate(l.issueDate),
-      })));
+        user_id: this.userId,
+        vendor,
+        invoice_no: r.invoice.invoice,
+        their_serial: r.theirSerial || null,
+        invoice_date: nullDate(r.invoice.invoiceDate),
+        is_tax_invoice: r.invoice.taxInvoice,
+        currency,
+        net: r.invoice.subTotal,
+        vat: r.invoice.vat,
+        total: r.invoice.total,
+        layout: r.layout,
+        source_file: sourceFile || null,
+        qr: r.qr ?? null,
+        kind: r.kind ?? 'INVOICE',
+        against: r.against || null,
+      }));
 
-    if (lineRows.length) {
-      const { error: lineErr } = await supabase.from('tax_invoice_lines').insert(lineRows);
-      // An invoice with no lines is a record of an absence, not a record of
-      // an invoice, so the header goes back out with them.
-      if (lineErr) {
-        await supabase.from('tax_invoices').delete()
-          .in('id', invoiceRows.map(r => r.id));
-        throw lineErr;
+      const { error: invErr } = await supabase.from('tax_invoices').insert(invoiceRows);
+      if (invErr) throw invErr;
+
+      const lineRows = toWrite.flatMap((r, i) =>
+        // One row per document the invoice prints. A serial printed twice on the
+        // same invoice is the same fact stated twice, and the unique constraint
+        // would reject the pair, so it is de-duplicated on the way in.
+        [...new Map(r.invoice.lines.map(l => [l.ticketNo, l])).values()].map(l => ({
+          id: uuidv4(),
+          invoice_id: invoiceRows[i].id,
+          airline_code: l.airline || null,
+          ticket_serial: l.ticketNo,
+          passenger: l.passenger || null,
+          sector: l.sector || null,
+          pnr: l.pnr || null,
+          amount: l.amount,
+          travel_date: nullDate(l.travelDate),
+          issue_date: nullDate(l.issueDate),
+        })));
+
+      if (lineRows.length) {
+        const { error: lineErr } = await supabase.from('tax_invoice_lines').insert(lineRows);
+        // An invoice with no lines is a record of an absence, not a record of
+        // an invoice, so the header goes back out with them.
+        if (lineErr) {
+          await supabase.from('tax_invoices').delete()
+            .in('id', invoiceRows.map(r => r.id));
+          throw lineErr;
+        }
       }
-    }
+    } catch (e) { await putBack(); throw e; }
+
+    // The new copy is in, whole: the old one goes, its lines with it
+    // (`on delete cascade`).
+    await clearAway(replaced, upgraded.join(', ') || 'replaced');
 
     return { saved: await this.byIds(invoiceRows.map(r => r.id)), alreadyHeld, upgraded };
   }

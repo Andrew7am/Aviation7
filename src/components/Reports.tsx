@@ -13,6 +13,7 @@ import {
 } from '../core/helpers/period';
 import { Donut, TrendBars, paletteAt } from './Charts';
 import { CABIN_LABEL, type Cabin } from '../core/helpers/cabinClass';
+import { localToday } from '../core/helpers/walletOrder';
 import * as XLSX from 'xlsx';
 
 interface ReportsProps {
@@ -431,7 +432,7 @@ export function vendorFreshness(tickets: Ticket[], now = Date.now()) {
     if ((t.importTime || '') > r.lastImport) r.lastImport = t.importTime || '';
     by.set(t.source, r);
   }
-  const today = new Date(now).toISOString().slice(0, 10);
+  const today = localToday();
   return [...by.values()]
     .map(r => ({ ...r, daysBehind: Math.max(0, Math.round((Date.parse(today) - Date.parse(r.lastDate)) / DAY)) }))
     .filter(r => r.daysBehind <= 90)

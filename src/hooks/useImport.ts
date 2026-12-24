@@ -4,7 +4,8 @@ import Papa from 'papaparse';
 import { Ticket } from '../types';
 import { runParser } from '../core/parsers';
 import type { ExchangeEdge } from '../core/parsers/types';
-import { keepHeldRequests, detectDuplicates, detectDuplicatesAgainstExisting, classifyAgainstExisting, ClassifiedRow, readFileAsText } from '../core/ImportEngine';
+import { keepHeldRequests, detectDuplicates, detectDuplicatesAgainstExisting, classifyAgainstExisting, ClassifiedRow, readFileAsText, type InvoiceConfirmed } from '../core/ImportEngine';
+import { heldUnderPnr, namedByPnr } from '../core/helpers/heldUnderPnr';
 import { SupportedCurrency } from '../core/helpers/resolveCurrency';
 import { sourceToCurrency } from '../core/helpers/sourceCurrency';
 import { isVoidRow } from '../core/helpers/normalizeStatus';
@@ -31,6 +32,9 @@ export interface ImportPreview {
   /** Invoice lines landing on a document the portal already recorded. They
    *  update that row's money rather than adding a second row for the sale. */
   settlements: Ticket[];
+  /** Rows held whose every figure the invoice repeats: marked as settled by
+   *  it, so no later sales report can move them. */
+  invoiceConfirmed?: InvoiceConfirmed[];
   /** Voided documents found in the file and discarded — never saved. */
   voided:      Ticket[];
   /** Sales already in our books that this file voids: they leave the ledger. */
@@ -72,6 +76,7 @@ export interface ImportMeta {
   corrections?: Correction[];
   /** Sales in our books this file voids - they leave the ledger on import. */
   voidedSales?: Ticket[];
+  invoiceConfirmed?: InvoiceConfirmed[];
 }
 
 /**
@@ -231,6 +236,17 @@ export function useImport(userId: string) {
       const existingFromDB = await svc.fetchByTicketNos(batchTicketNos);
 
       const dup = detectDuplicatesAgainstExisting(realTkts, existingFromDB);
+      /* A sale typed by hand under its ticket number, which the portal's own
+         report calls by its PNR: the same sale, not a second one. */
+      const byPnr = dup.fresh.filter(t => namedByPnr(t) && !existingFromDB.some(e => e.ticketNo === t.ticketNo));
+      const underPnr = byPnr.length
+        ? heldUnderPnr(byPnr, await svc.fetchByPnrs([...new Set(byPnr.map(t => t.pnr))])) : new Map<string, Ticket>();
+      if (underPnr.size) {
+        dup.duplicates.push(...dup.fresh.filter(t => underPnr.has(t.id)).map(t => ({ ...t, isDuplicate: true, reqNum: underPnr.get(t.id)!.reqNum || t.reqNum })));
+        dup.fresh = dup.fresh.filter(t => !underPnr.has(t.id));
+        warnings.push(`${underPnr.size} booking(s) are already in the books under their ticket number and were not added again: `
+          + [...underPnr.values()].map(h => `${h.pnr} = ${h.ticketNo}`).join(', ') + '.');
+      }
       /* A request taken from the team's Airtable only fills a gap. On a ticket
          we already file somewhere it is the team's opinion, and a change of it
          is the bell's to raise, never an import's to apply (30 Nov 2026: a
@@ -305,6 +321,7 @@ export function useImport(userId: string) {
 
       setPreview({
         fresh, updates, duplicates, topUps, settlements, voided, exchanges, voidedSales,
+        invoiceConfirmed: dup.confirmed,
         confirmations: proof.confirm,
         corrections: fix.correct,
         reqFromAirtable: [...filledFromAirtable],
@@ -342,6 +359,7 @@ export function useImport(userId: string) {
       confirmations: (preview.confirmations ?? []).map(c => ({ ...c, by: vendor || c.by })),
       corrections: (preview.corrections ?? []).map(c => ({ ...c, by: vendor || c.by })),
       voidedSales: preview.voidedSales ?? [],
+      invoiceConfirmed: preview.invoiceConfirmed ?? [],
     };
   }, [preview]);
 

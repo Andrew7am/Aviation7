@@ -5,6 +5,9 @@ import { cacheGet, cachePut } from '../utils/ledgerCache';
 import { vendorCurrency } from '../core/helpers/sourceCurrency';
 import { applyDelta, changedSince, cursorOf, type HeldLedger } from '../core/helpers/ledgerDelta';
 import type { TicketChange } from '../core/helpers/applyTicketChanges';
+import type { InvoiceConfirmed } from '../core/ImportEngine';
+import { walletOf } from '../core/helpers/topUpsHeld';
+import { localToday } from '../core/helpers/walletOrder';
 import { Ticket } from '../types';
 
 type TicketRow = {
@@ -185,7 +188,7 @@ export class TicketService {
       // fetchAllRows how many pages there are, so it can ask for all of
       // them at once instead of discovering the end a page at a time.
       const rows = await fetchAllRows<TicketRow>((from, to) =>
-        supabase.from('tickets').select('*', { count: 'exact' }).range(from, to)
+        supabase.from('tickets').select('*', { count: 'exact' }).order('id').range(from, to)
       );
       return { byId: new Map(rows.map(r => [r.id, r])), cursor: cursorOf(rows), fullAt: Date.now() };
     };
@@ -337,25 +340,25 @@ export class TicketService {
     // TopUp rows → save as balance_topups, matched to vendor by source name.
     const topUpRows = topUpTickets
       .map(t => {
-        const vendor = vendorBalancesLive.find(v =>
-          t.source.toLowerCase().includes(v.vendorName.toLowerCase()) ||
-          v.vendorName.toLowerCase().includes(t.source.toLowerCase())
-        );
+        const vendor = walletOf(t.source, vendorBalancesLive);
         if (!vendor) return null;
         return {
-          id: `topup_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+          // The row's own id, the same on every press of Confirm: a save whose
+          // answer was lost on the way back is saved over, not saved twice.
+          id: `topup_${t.id}`,
           user_id: this.userId,
           vendor_id: vendor.id,
           vendor_name: vendor.vendorName,
           amount: t.amount,
-          note: `Auto top-up from ${t.reportName || t.source}`,
-          date: t.date || new Date().toISOString().split('T')[0],
+          // The receipt's own number, where the report prints one.
+          note: `Auto top-up from ${t.reportName || t.source}${/^RV/i.test(t.vendorReference || '') ? ` ${t.vendorReference}` : ''}`,
+          date: t.date || localToday(),
         };
       })
       .filter((r): r is NonNullable<typeof r> => r !== null);
 
     if (topUpRows.length > 0) {
-      const { error } = await supabase.from('balance_topups').insert(topUpRows);
+      const { error } = await supabase.from('balance_topups').upsert(topUpRows, { onConflict: 'id' });
       if (error) throw new Error(error.message);
     }
 
@@ -397,6 +400,18 @@ export class TicketService {
       if (c.amount !== 0) patch.transaction_type = c.amount < 0 ? 'REFUND' : 'ISSUE';
       const { error } = await supabase.from('tickets').update(patch).eq('id', c.id);
       if (error) throw new Error(error.message);
+    }
+  }
+
+  /** Rows the invoice repeats to the fils: stamped as settled by it, and
+   *  nothing else touched. Never over a stamp already there. */
+  async confirmByInvoice(list: InvoiceConfirmed[]): Promise<void> {
+    for (const channel of new Set(list.map(c => c.channel))) {
+      const ids = list.filter(c => c.channel === channel).map(c => c.id);
+      for (let i = 0; i < ids.length; i += 200) {
+        const { error } = await supabase.from('tickets').update({ channel }).in('id', ids.slice(i, i + 200)).is('channel', null);
+        if (error) throw new Error(error.message);
+      }
     }
   }
 

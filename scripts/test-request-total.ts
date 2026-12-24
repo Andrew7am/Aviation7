@@ -37,7 +37,10 @@ const books = [bk('5513658379', 2271)];
 const sheet = [{ serials: ['5513658381', '5513658384', '5513658387'], status: 'Issued', net_cost: 6260, currency: 'AED', req_num: 'KSAML2771' }];
 check('their numbers not in our books are the ones looked up', sheetOnlySerials('KSAML2771', books, sheet), ['5513658381', '5513658384', '5513658387']);
 check('a row voided with the supplier is not issued', requestNet('KSAML2771', 'AED', books, sheet, ['5513658381', '5513658384', '5513658387']).fromSheet, 0);
-check('one of three still live keeps the row', requestNet('KSAML2771', 'AED', books, sheet, ['5513658381']).fromSheet, 6260);
+// One price over three tickets is split evenly, as everywhere: a void or a held
+// ticket takes its own share out and leaves the rest (24 Dec 2026).
+check('one of three voided: the other two at their share', requestNet('KSAML2771', 'AED', books, sheet, ['5513658381']).fromSheet, 4173.33);
+check('one of three already in our books: the other two at their share', requestNet('KSAML2771', 'AED', [...books, bk('5513658381', 2000)], sheet).fromSheet, 4173.33);
 
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed === 0 ? 0 : 1);

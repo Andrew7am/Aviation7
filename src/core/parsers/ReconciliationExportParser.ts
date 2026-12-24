@@ -123,7 +123,13 @@ export const ReconciliationExportParser: VendorParser = {
       if (!req) warnings.push(`Ticket ${ticketNo}: still has no Req Num — row will not update anything.`);
 
       const serialRaw = iSerial !== -1 ? cell(row, iSerial).replace(/[^0-9]/g, '') : '';
-      const cur = (iCur !== -1 ? cell(row, iCur) : '').toUpperCase();
+      const cur = (iCur !== -1 ? cell(row, iCur) : '').toUpperCase().trim();
+      // The books hold riyals and dirhams only. A figure in anything else,
+      // read as one of them, would be a wrong amount that looks right.
+      if (cur && cur !== 'AED' && cur !== 'SAR') {
+        errors.push(`Row ${idx + 2}: ${ticketNo} is in ${cur} - the books hold SAR and AED. Convert it first; it was not read.`);
+        continue;
+      }
 
       result.push({
         ticketNo,

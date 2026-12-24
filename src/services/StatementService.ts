@@ -52,7 +52,7 @@ export class StatementService {
       try {
         const rows = await fetchAllRows<Row>((from, to) =>
           supabase.from('vendor_statements').select('*')
-            .order('vendor_name').order('period_start').range(from, to)
+            .order('vendor_name').order('period_start').order('id').range(from, to)
         );
         if (!cancelled) onData(rows.map(rowTo));
       } catch (e) { console.error('vendor_statements error', e); }

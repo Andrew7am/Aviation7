@@ -20,3 +20,13 @@ export function applyTicketChanges(prev: Ticket[], changes: TicketChange[]): Tic
   }
   return [...byId.values()];
 }
+
+/** `now` with one refused edit taken back: the fields it changed return to
+ *  what they were, unless something has written them again since. */
+export function undoEdit(now: Ticket, was: Ticket, edited: Ticket): Ticket {
+  const out = { ...now } as Record<string, unknown>;
+  const n = now as unknown as Record<string, unknown>, w = was as unknown as Record<string, unknown>, e = edited as unknown as Record<string, unknown>;
+  for (const k of new Set([...Object.keys(w), ...Object.keys(e)]))
+    if (!Object.is(w[k], e[k]) && Object.is(n[k], e[k])) out[k] = w[k];
+  return out as unknown as Ticket;
+}

@@ -1,5 +1,5 @@
 import type { Ticket, VendorStatement } from '../../types';
-import { vendorMatchesSource } from './walletMath';
+import { drawsOnWallet, paidByCard, vendorMatchesSource } from './walletMath';
 
 /**
  * A vendor's own statement of account against what the ledger recorded.
@@ -225,6 +225,10 @@ export interface RangeMovement {
    *  they ARE in openingBalance and closingBalance, because the wallet counts
    *  them — and being in both ends, they cancel. */
   undated: number;
+  /** Rows inside the range the wallet does not charge: dated before it opened,
+   *  or paid by card. Counted, so nobody looks for them in the lists. */
+  notCharged: number;
+  openedOn: string;
   /** ours - theirs, at the end of the range: what the two disagree by. */
   balanceGap: number | null;
 }
@@ -234,7 +238,7 @@ const mine = (vendorName: string, tickets: Ticket[]) =>
 
 /** Sum of our rows for a vendor over a window, both ends inclusive. */
 function billedBetween(vendorName: string, tickets: Ticket[], from: string, to: string): number {
-  return round2(mine(vendorName, tickets)
+  return round2(mine(vendorName, tickets).filter(t => !paidByCard(t))
     .filter(t => { const d = (t.date || '').slice(0, 10); return d && d >= from && d <= to; })
     .reduce((n, t) => n + (t.amount || 0), 0));
 }
@@ -272,7 +276,13 @@ export function balanceOverRange(
   payments: Payment[],
   wallet?: { initialBalance: number; openingDate?: string },
 ): RangeMovement {
-  const ours = mine(vendorName, tickets);
+  /* What the wallet charges, and nothing else: a ticket dated before the
+     wallet opened was settled out of whatever came before it, and one paid by
+     card never touched it - the two rules calcVendorBalance reads by. Without
+     them IATA read 9.8 million overdrawn here beside 276,357.17 of credit in
+     Vendor Credit (24 Dec 2026). */
+  const all = mine(vendorName, tickets);
+  const ours = all.filter(t => !paidByCard(t) && (!(t.date || '').slice(0, 10) || drawsOnWallet(wallet ?? {}, t.date)));
   const inRange = ours.filter(t => {
     const d = (t.date || '').slice(0, 10);
     return d && d >= from && d <= to;
@@ -360,7 +370,7 @@ export function balanceOverRange(
     if (!wallet) return null;
     const upTo = (d?: string) => { const x = (d || '').slice(0, 10); return !x || x <= day; };
     const tk = ours
-      .filter(t => upTo(t.date) && (t.status || '').toUpperCase() !== 'FUND')
+      .filter(t => upTo(t.date) && drawsOnWallet(wallet, t.date) && (t.status || '').toUpperCase() !== 'FUND')
       .reduce((n, t) => n + (t.amount || 0), 0);
     const pd = payments
       .filter(p => p.vendorName === vendorName && upTo(p.date))
@@ -384,6 +394,8 @@ export function balanceOverRange(
     refunds: refunds.slice().sort((a, b) => (a.date || '').localeCompare(b.date || '')),
     payments: pays,
     undated: ours.filter(t => !(t.date || '').slice(0, 10)).length,
+    notCharged: all.filter(t => { const d = (t.date || '').slice(0, 10); return d && d >= from && d <= to; }).length - inRange.length,
+    openedOn: (wallet?.openingDate || '').slice(0, 10),
     balanceGap: ledgerClosing === null || statedClosing === null
       ? null
       : round2(ledgerClosing - statedClosing),
@@ -474,7 +486,7 @@ export function ledgerAccount(
   through?: string,
 ): LedgerAccount {
   const ours = mine(vendorName, tickets)
-    .filter(t => (t.status || '').toUpperCase() !== 'FUND');
+    .filter(t => (t.status || '').toUpperCase() !== 'FUND' && !paidByCard(t));
   const pays = payments.filter(p => p.vendorName === vendorName);
   const undatedRows = ours.filter(t => !(t.date || '').slice(0, 10));
 

@@ -10,7 +10,7 @@
  */
 import { extractPdfRows, pdfRowsToCsv } from './helpers/pdfText';
 import { Ticket, FieldChange } from '../types';
-import { sameBookingTransaction } from './helpers/ticketIdentity';
+import { isBookingRef, sameBookingTransaction } from './helpers/ticketIdentity';
 
 /* ─────────────────────────────────────────────
    DUPLICATE DETECTION
@@ -23,7 +23,10 @@ const NON_ISSUE_STATUSES = new Set(['REFUND', 'FUND', 'ADM', 'ACM', 'EMD', 'VOID
 
 function dupKey(t: Ticket): string {
   const status = (t.status || '').toUpperCase();
-  const tk     = t.ticketNo.trim().toUpperCase();
+  // A booking reference carries as many transactions as the supplier numbers
+  // on it: two seats at one fare on one day are two (6E3M6D, 3 Jul 2026).
+  const ref    = (t.vendorReference || '').trim();
+  const tk     = t.ticketNo.trim().toUpperCase() + (isBookingRef(t.ticketNo) && /^\d{6,}$/.test(ref) ? `#${ref}` : '');
   if (NON_ISSUE_STATUSES.has(status)) {
     return `${tk}|${status}|${Math.abs(t.amount).toFixed(2)}|${t.date}`;
   }
@@ -176,10 +179,13 @@ function withinDays(a: string | undefined, b: string | undefined, days: number):
   return Math.abs(pa - pb) / 86_400_000 <= days;
 }
 
+/** A row held that an invoice carries with every figure the same. */
+export interface InvoiceConfirmed { id: string; ticketNo: string; channel: string }
+
 export function detectDuplicatesAgainstExisting(
   newTickets: Ticket[],
   existingTickets: Ticket[]
-): { fresh: Ticket[]; updates: Ticket[]; duplicates: Ticket[]; settlements: Ticket[] } {
+): { fresh: Ticket[]; updates: Ticket[]; duplicates: Ticket[]; settlements: Ticket[]; confirmed: InvoiceConfirmed[] } {
   const existingKeys = new Set(existingTickets.map(t => dupKey(t)));
   // Keyed on ticket AND vendor, never the ticket alone.
   //
@@ -239,6 +245,15 @@ export function detectDuplicatesAgainstExisting(
   const updates:     Ticket[] = [];
   const duplicates:  Ticket[] = [];
   const settlements: Ticket[] = [];
+  /* Nothing to show and nothing to correct, but something to remember: the
+     invoice has spoken for this row. Left unsaid, "settled is final" never
+     protected exactly the rows that were right - the report was still free
+     to move the date and commission of 40 rows of the last three invoices
+     (24 Dec 2026). The preview keeps calling them already held. */
+  const confirmed: InvoiceConfirmed[] = [];
+  const confirm = (h: Ticket, t: Ticket) => {
+    if (t.channel && !h.channel && !confirmed.some(c => c.id === h.id)) confirmed.push({ id: h.id, ticketNo: h.ticketNo, channel: t.channel });
+  };
 
   newTickets.forEach(t => {
     const status   = (t.status || '').toUpperCase();
@@ -277,7 +292,7 @@ export function detectDuplicatesAgainstExisting(
         // identical, which reads as a discrepancy the file does not contain —
         // and the whole point of opening an invoice twice is to find out
         // whether anything moved.
-        if (settlesNothing(doc, t)) { duplicates.push(asHeld(t, doc)); return; }
+        if (settlesNothing(doc, t)) { confirm(doc, t); duplicates.push(asHeld(t, doc)); return; }
         settlements.push({
           ...doc,                                   // keep vendor, pax, PNR, route
           amount:     t.amount,                     // net payable — the invoice's figure
@@ -319,7 +334,7 @@ export function detectDuplicatesAgainstExisting(
     if (isSettlementSource(t.source) && t.channel && existing && !existing.channel) {
       // Same reasoning as above: the channel is missing, but if every figure
       // already agrees there is nothing to settle and saying so is noise.
-      if (settlesNothing(existing, t)) { duplicates.push(asHeld(t, existing)); return; }
+      if (settlesNothing(existing, t)) { confirm(existing, t); duplicates.push(asHeld(t, existing)); return; }
       settlements.push({
         ...existing,
         amount:     t.amount,                       // the invoice's payable
@@ -440,13 +455,23 @@ export function detectDuplicatesAgainstExisting(
     // Turkish's own report dates 28 Aug), and dupKey includes the date. So a
     // credit already held for this document, in this direction, at this
     // amount, is the same credit whatever day each side wrote down.
+    //
+    // The amount is what came back, and the two reports do not state it the
+    // same way: the BSP sales report gives -3,340.00 and no commission, our
+    // row has the invoice's -3,303.60 and the 36.40 it took back. The fare is
+    // one, so an old sales report opened again added 21 refunds a second time
+    // (found 24 Dec 2026, before it happened). The same fare within a month is
+    // the same credit; months apart it may be a second one, and still arrives.
     if (NON_ISSUE_STATUSES.has(status)) {
-      const sameCredit = existing
-        && (existing.status || '').toUpperCase() === status
-        && !differs(Math.abs(existing.amount), Math.abs(t.amount));
-      if (existingKeys.has(key) || sameCredit) {
-        if (existing && enriches) updates.push(asUpdate(t, existing));
-        else duplicates.push(asHeld(t, existing));
+      const gross = (x: Ticket) => Math.abs(money(x.totalDoc)) || Math.abs(money(x.amount)) + Math.abs(money(x.commission));
+      const same = held.filter(h => (h.status || '').toUpperCase() === status);
+      const credit = same.find(h => !differs(Math.abs(h.amount), Math.abs(t.amount)))
+        ?? same.find(h => gross(t) > 0.005 && !differs(gross(h), gross(t))
+          && (!money(h.commission) || !money(t.commission)) && withinDays(h.date, t.date, 31));
+      if (existingKeys.has(key) || credit) {
+        const h = credit ?? existing;
+        if (h && enrichesRow(t, h)) updates.push(asUpdate(t, h));
+        else duplicates.push(asHeld(t, h));
       } else {
         fresh.push(t);
       }
@@ -470,7 +495,7 @@ export function detectDuplicatesAgainstExisting(
     }
   });
 
-  return { fresh, updates, duplicates, settlements };
+  return { fresh, updates, duplicates, settlements, confirmed };
 }
 
 /**
@@ -503,6 +528,7 @@ export function mergeImported(
   fresh:       Ticket[],
   updates:     Ticket[] = [],
   settlements: Ticket[] = [],
+  confirmed:   InvoiceConfirmed[] = [],
 ): Ticket[] {
   const byId = new Map<string, Ticket>(prev.map(t => [t.id, t] as [string, Ticket]));
 
@@ -536,6 +562,11 @@ export function mergeImported(
       passengerName: s.passengerName || cur.passengerName,
       fop:           s.fop           || cur.fop,
     });
+  }
+
+  for (const c of confirmed) {
+    const cur = byId.get(c.id);
+    if (cur && !cur.channel) byId.set(c.id, { ...cur, channel: c.channel });
   }
 
   for (const f of fresh) byId.set(f.id, f);

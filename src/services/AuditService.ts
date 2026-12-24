@@ -108,11 +108,11 @@ export class AuditService {
     const [closes, money] = await Promise.all([
       fetchAllRows<any>((from, to) => after(supabase.from('audit_log').select(pick)
         .in('action', ['UPDATE_CLOSED', 'BULK_UPDATE_CLOSED']))
-        .order('performed_at', { ascending: true }).range(from, to)),
+        .order('performed_at', { ascending: true }).order('id').range(from, to)),
       fetchAllRows<any>((from, to) => after(supabase.from('audit_log').select(pick)
         .eq('action', 'EDIT_TICKET')
         .or('detail.ilike.%amount%,detail.ilike.%commission%,detail.ilike.%total_doc%'))
-        .order('performed_at', { ascending: true }).range(from, to)),
+        .order('performed_at', { ascending: true }).order('id').range(from, to)),
     ]);
     return [...closes, ...money].map(r => ({
       action: r.action, entity: r.entity ?? '', detail: r.detail ?? '',
@@ -149,7 +149,7 @@ export class AuditService {
     const rows = await fetchAllRows<AuditRow>((from, to) =>
       supabase.from('audit_log').select('*', { count: 'exact' })
         .lt('performed_at', cutoff)
-        .order('performed_at', { ascending: false })
+        .order('performed_at', { ascending: false }).order('id')
         .range(from, to));
     return rows.map(rowToAudit);
   }

@@ -57,6 +57,8 @@ interface Props {
   /** Close or reopen one row. Absent for a viewer, who sees the state but
    *  cannot change it. */
   onUpdateClosed?: (id: string, closed: boolean) => void;
+  /** Close several as one action: one check, one save, one line in the log. */
+  onCloseMany?: (ids: string[], closed: boolean) => Promise<void>;
   /** The WHOLE ledger, never a filtered slice — see the note above. */
   tickets: Ticket[];
   /** The reissue register, so a reissue is called one. */
@@ -83,7 +85,7 @@ const Tile: React.FC<{ label: string; value: React.ReactNode; tone?: string }> =
   </div>
 );
 
-export const RequestProfile: React.FC<Props> = ({ reqNum, tickets, exchanges, voidedNos, onClose, onUpdateClosed }) => {
+export const RequestProfile: React.FC<Props> = ({ reqNum, tickets, exchanges, voidedNos, onClose, onUpdateClosed, onCloseMany }) => {
   const chains = useMemo(() => chainIndex(exchanges ?? []), [exchanges]);
   const typeOf = (t: Ticket) => isReissue(t, chains) ? 'REISSUE' : t.status || 'ISSUE';
   const r = useMemo(() => {
@@ -306,7 +308,7 @@ export const RequestProfile: React.FC<Props> = ({ reqNum, tickets, exchanges, vo
                     {' '}They are listed first below.
                     {onUpdateClosed && (
                       <button
-                        onClick={() => r.open.forEach(t => onUpdateClosed(t.id, true))}
+                        onClick={() => { if (onCloseMany) void onCloseMany(r.open.map(t => t.id), true); else r.open.forEach(t => onUpdateClosed(t.id, true)); }}
                         className="ml-2 bg-amber-600 text-white text-mini font-bold px-2 py-1
                                    rounded hover:bg-amber-700 whitespace-nowrap">
                         Close the remaining {r.open.length}

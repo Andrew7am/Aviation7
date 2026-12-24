@@ -42,7 +42,7 @@ export class AirtableService {
   async liveSheetRows(): Promise<Record<string, string>[]> {
     const rows = await fetchAllRows<{ sheet_row: Record<string, string> }>((from, to) =>
       supabase.from('airtable_tickets').select('sheet_row, created_at')
-        .eq('deleted', false).order('created_at', { ascending: true }).range(from, to));
+        .eq('deleted', false).order('created_at', { ascending: true }).order('record_id').range(from, to));
     return rows.map(r => r.sheet_row);
   }
 
@@ -51,7 +51,7 @@ export class AirtableService {
     const rows = await fetchAllRows<any>((from, to) =>
       supabase.from('airtable_tickets')
         .select('record_id, ticket_cell, serials, pnr, status, req_num, net_cost, currency, refund_amount, issued_at, client_name, cabin, portal, airline, team_member, old_ticket, last_modified')
-        .eq('deleted', false).order('issued_at', { ascending: false, nullsFirst: false }).range(from, to));
+        .eq('deleted', false).order('issued_at', { ascending: false, nullsFirst: false }).order('record_id').range(from, to));
     return rows.map(r => ({ ...r, net_cost: r.net_cost == null ? null : Number(r.net_cost),
       refund_amount: r.refund_amount == null ? null : Number(r.refund_amount), serials: r.serials ?? [] }));
   }
@@ -61,7 +61,7 @@ export class AirtableService {
     const rows = await fetchAllRows<any>((from, to) =>
       supabase.from('airtable_tickets')
         .select('serials, req_num, account, department, status, net_cost, currency, issued_at, pnr, ticket_cell, client_name')
-        .eq('deleted', false).range(from, to));
+        .eq('deleted', false).order('record_id').range(from, to));
     return rows.map(r => ({ ...r, serials: r.serials ?? [], account: r.account ?? '', department: r.department ?? '',
       net_cost: r.net_cost == null ? null : Number(r.net_cost) }));
   }
@@ -108,7 +108,7 @@ export class AirtableService {
     const since = new Date(Date.parse(`${from}T00:00:00Z`) - 3 * 3600_000).toISOString();
     const rows = await fetchAllRows<any>((f, t) =>
       supabase.from('airtable_tickets').select('record_id, serials, pnr, status, req_num, net_cost, refund_amount, currency, issued_at, team_member, client_name, portal, airline, ticket_cell, emd:sheet_row->>"EMD Number"')
-        .eq('deleted', false).gte('issued_at', since).range(f, t));
+        .eq('deleted', false).gte('issued_at', since).order('record_id').range(f, t));
     return rows.map(r => ({ record_id: r.record_id, serials: r.serials ?? [], pnr: r.pnr ?? '', status: r.status ?? '', req_num: r.req_num ?? '',
       net_cost: r.net_cost == null ? null : Number(r.net_cost), refund_amount: r.refund_amount == null ? null : Number(r.refund_amount), currency: r.currency ?? '', issued_at: r.issued_at ?? null,
       team_member: r.team_member ?? '', client_name: r.client_name ?? '', portal: r.portal ?? '', airline: r.airline ?? '', ticket_cell: r.ticket_cell ?? '', emd: r.emd ?? '' }));
@@ -120,7 +120,7 @@ export class AirtableService {
     if (!keys.length) return [];
     const rows = await fetchAllRows<any>((f, t) =>
       supabase.from('airtable_tickets').select('record_id, serials, pnr, status, req_num, net_cost, refund_amount, currency, issued_at, team_member, client_name, portal, airline, ticket_cell, emd:sheet_row->>"EMD Number"')
-        .eq('deleted', false).or(keys.map(k => `req_num.ilike.%${k}%`).join(',')).range(f, t));
+        .eq('deleted', false).or(keys.map(k => `req_num.ilike.%${k}%`).join(',')).order('record_id').range(f, t));
     return rows.map(r => ({ record_id: r.record_id, serials: r.serials ?? [], pnr: r.pnr ?? '', status: r.status ?? '', req_num: r.req_num ?? '',
       net_cost: r.net_cost == null ? null : Number(r.net_cost), refund_amount: r.refund_amount == null ? null : Number(r.refund_amount),
       currency: r.currency ?? '', issued_at: r.issued_at ?? null, team_member: r.team_member ?? '', client_name: r.client_name ?? '', portal: r.portal ?? '',
@@ -131,7 +131,7 @@ export class AirtableService {
     const rows = await fetchAllRows<any>((from, to) =>
       // The EMD cell alone, not the whole sheet: 2.5 MB of a 2.8 MB read, every import.
       supabase.from('airtable_tickets').select('serials, pnr, req_num, status, portal, airline, issued_at, emd:sheet_row->>"EMD Number"')
-        .eq('deleted', false).range(from, to));
+        .eq('deleted', false).order('record_id').range(from, to));
     return rows.map(r => ({ serials: r.serials ?? [], emd: r.emd ?? '', pnr: r.pnr ?? '',
       req_num: r.req_num ?? '', status: r.status ?? '', portal: r.portal ?? '', airline: r.airline ?? '', issued: r.issued_at ?? null }));
   }
@@ -187,7 +187,7 @@ export class AirtableService {
     const since = new Date(Date.now() - 7 * 864e5).toISOString();
     const rows = await fetchAllRows<any>((from, to) =>
       supabase.from('airtable_notifications').select('*')
-        .or(`state.eq.OPEN,decided_at.gte.${since}`).order('created_at', { ascending: false }).range(from, to));
+        .or(`state.eq.OPEN,decided_at.gte.${since}`).order('created_at', { ascending: false }).order('id').range(from, to));
     return rows.map(notice);
   }
 

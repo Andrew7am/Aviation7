@@ -2,6 +2,7 @@ import React, { useRef, useState, useMemo, useEffect } from 'react';
 import { Wallet } from 'lucide-react';
 import type { VendorBalance, BalanceTopUp } from '../types';
 import { projectWallets } from '../core/helpers/importProjection';
+import { splitTopUps } from '../core/helpers/topUpsHeld';
 import { walletReference } from '../core/config/appSettings';
 import { StatusBadge } from './ui/StatusBadge';
 import { PageHeader, PageTitle } from './ui/PageHeader';
@@ -23,7 +24,7 @@ const aiProfileSvc = new AIProfileService();
 
 interface ImportDataProps {
   userId: string;
-  onImport: (newTickets: Ticket[], updateTickets: Ticket[], topUpTickets: Ticket[], settlementTickets: Ticket[], voidedTickets: Ticket[], exchanges: ExchangeEdge[], meta: ImportMeta) => void;
+  onImport: (newTickets: Ticket[], updateTickets: Ticket[], topUpTickets: Ticket[], settlementTickets: Ticket[], voidedTickets: Ticket[], exchanges: ExchangeEdge[], meta: ImportMeta) => Promise<void>;
   vendorNames?: string[];
   /** The wallets, the ledger and the top-ups as they stand - for the balance
    *  each wallet will read once this import is confirmed. Read only. */
@@ -147,20 +148,35 @@ export const ImportData: React.FC<ImportDataProps> = ({
     }
   };
 
+  /* Payments this file carries that the wallet already has: not credited twice. */
+  const topUpsNew = useMemo(() => splitTopUps(preview?.topUps ?? [], walletTopUps, wallets), [preview, walletTopUps, wallets]);
+
   /* The balance each wallet this import touches will read after Confirm -
      the wallet's own arithmetic over the ledger as the confirm will leave it. */
   const projected = useMemo(() => !preview || !wallets.length ? [] : projectWallets(wallets, ledger, walletTopUps, {
-    fresh: preview.fresh, settlements: preview.settlements, topUps: preview.topUps,
+    fresh: preview.fresh, settlements: preview.settlements, topUps: topUpsNew.add,
     corrections: preview.corrections, voidedSales: preview.voidedSales,
-  }), [preview, wallets, ledger, walletTopUps]);
+  }), [preview, wallets, ledger, walletTopUps, topUpsNew]);
 
-  const handleConfirm = () => {
-    if (!preview) return;
+  /* Saved first, cleared after. The preview used to be wiped the moment the
+     button was pressed, so an import the database refused looked exactly
+     like one that went in. */
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState('');
+  useEffect(() => setSaveError(''), [preview]);
+  const handleConfirm = async () => {
+    if (!preview || saving) return;
     const meta = buildMeta(defaultSource);
     if (!meta) return;
-    onImport(preview.fresh, preview.updates, preview.topUps, preview.settlements, preview.voided, preview.exchanges, meta);
-    clear();
-    setDefaultSource('Auto-detect');
+    setSaving(true); setSaveError('');
+    try {
+      await onImport(preview.fresh, preview.updates, topUpsNew.add, preview.settlements, preview.voided, preview.exchanges, meta);
+      clear();
+      setDefaultSource('Auto-detect');
+    } catch (e) {
+      console.error('Import error', e);
+      setSaveError(e instanceof Error ? e.message : String(e));
+    } finally { setSaving(false); }
   };
 
   /** Reconciliation verdict per row, keyed by ticket id. Display only —
@@ -370,11 +386,25 @@ export const ImportData: React.FC<ImportDataProps> = ({
               {preview!.duplicates.length > 0 && <span className="bg-amber-100 text-amber-700 text-micro font-bold px-1.5 py-0.5 rounded">{preview!.duplicates.length} DUPS SKIPPED</span>}
               <span className="text-mini font-mono text-slate-500">Net: {fmt(totalNet)}</span>
             </div>
-            <button onClick={handleConfirm}
-              className="px-4 py-1.5 bg-blue-600 text-white rounded text-mini font-bold uppercase tracking-wider hover:bg-blue-700 shadow-sm flex items-center space-x-1.5">
-              <CheckCircle2 className="w-3 h-3" /><span>Confirm & Import</span>
+            <button onClick={handleConfirm} disabled={saving}
+              className="px-4 py-1.5 bg-blue-600 text-white rounded text-mini font-bold uppercase tracking-wider hover:bg-blue-700 shadow-sm flex items-center space-x-1.5 disabled:opacity-60">
+              <CheckCircle2 className="w-3 h-3" /><span>{saving ? 'Saving…' : 'Confirm & Import'}</span>
             </button>
           </div>
+          {saveError && (
+            <div className="shrink-0 px-4 py-2 bg-red-50 border-b border-red-200 text-xs text-red-800 flex items-start gap-2">
+              <AlertTriangle className="w-4 h-4 shrink-0 text-red-600" />
+              <span><b>The import did not finish.</b> {saveError}. The file is still here: press Confirm &amp; Import again,
+                or open the file again to see what is left - what was saved is not added twice.</span>
+            </div>
+          )}
+          {topUpsNew.already.length > 0 && (
+            <div className="shrink-0 px-4 py-2 bg-slate-50 border-b border-slate-200 text-xs text-slate-600">
+              {topUpsNew.already.length} top-up(s) in this file are already in the wallet - same day, same amount - and will not be
+              added again: {topUpsNew.already.slice(0, 5).map(t => `${t.date} ${fmt(t.amount)}`).join(', ')}{topUpsNew.already.length > 5 ? '…' : ''}.
+              If one is a second payment, add it from Vendor Credit.
+            </div>
+          )}
           <div className="overflow-auto flex-1">
             <table className="w-full text-left border-collapse">
               <thead className="sticky top-0 z-10 bg-slate-50 shadow-sm">
