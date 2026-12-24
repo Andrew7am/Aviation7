@@ -74,6 +74,7 @@ import { companyIndex, companyOf, type CompanyRow, type CompanyAssignment } from
 import { CompanyService } from './services/CompanyService';
 import { AirtableBell, NEEDS_APPROVAL } from './components/AirtableBell';
 import { useTickets } from './hooks/useTickets';
+import { useView } from './hooks/useView';
 import { useWallet } from './hooks/useWallet';
 import { useStatements } from './hooks/useStatements';
 import { usePending } from './hooks/usePending';
@@ -108,13 +109,13 @@ import type { User } from '@supabase/supabase-js';
 
 const LOW_PCT = 0.2;
 
-function MainApp({ user }: { user: User }) {
-  const [view, setView]         = useState<ViewState>('dashboard');
+function MainApp({ user, role }: { user: User; role: Role }) {
   const [alerts, setAlerts]     = useState<AppAlert[]>([]);
   const [importHistory, setImportHistory] = useState<ImportRecord[]>([]);
-  // Admin-only screens are hidden until the role is known, so a member never
-  // briefly sees the Activity tab while the lookup is in flight.
-  const [isAdmin, setIsAdmin]   = useState(false);
+  // The gate has already asked for the role, so an admin's screen is there from
+  // the first moment - a refresh on Settings must not read "Admin access required".
+  const [isAdmin, setIsAdmin]   = useState(role === 'admin');
+  const [view, setView]         = useView(isAdmin);
   const [showManualEntry, setShowManualEntry] = useState(false);
 
   React.useEffect(() => { AuditService.myRole().then(r => setIsAdmin(r === 'admin')).catch(() => setIsAdmin(false)); }, [user.id]);
@@ -960,7 +961,7 @@ function AccessGate({ user }: { user: User }) {
         <button onClick={() => logout()} className="mt-4 px-4 py-2 rounded-lg bg-slate-800 text-white text-sm font-bold">Sign out</button>
       </div>
     </div>);
-  return <MainApp user={user} />;
+  return <MainApp user={user} role={role} />;
 }
 
 export default function App() {

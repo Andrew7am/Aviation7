@@ -77,7 +77,7 @@ export class ErrorBoundary extends Component<Props, State> {
       '',
       info,
       '',
-      `page: ${location.pathname}${location.search}`,
+      `page: ${location.pathname}${location.search}${location.hash}`,
       `time: ${new Date().toISOString()}`,
       `browser: ${navigator.userAgent}`,
     ].join('\n');
@@ -140,7 +140,9 @@ export class ErrorBoundary extends Component<Props, State> {
             </details>
 
             <div className="flex items-center gap-2 pt-1">
-              <button onClick={() => location.reload()}
+              {/* To the dashboard: the address remembers the screen, and the
+                  one that stopped would only stop again. */}
+              <button onClick={() => { history.replaceState(null, '', location.pathname + location.search); location.reload(); }}
                 className="flex items-center gap-1.5 bg-slate-800 text-white text-xs font-bold
                            px-3 py-1.5 rounded hover:bg-slate-700">
                 <RefreshCw className="w-3.5 h-3.5" /> Reload
