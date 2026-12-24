@@ -10,16 +10,29 @@
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Ticket } from '../types';
 import { ticketMatchKey } from '../core/helpers/ticketIdentity';
-import { teamSerials } from '../core/parsers/teamSheet';
+import { parseTeamSheet, teamSerials } from '../core/parsers/teamSheet';
 import { reqTokensOf } from '../core/helpers/reqTokens';
 import { lookUpRate } from '../core/helpers/fxLookup';
 import { readOpsSheet, foreignRates, inHomeCurrency, withoutCurrency, withholdRows, operationsResult, rowDocs, rowFigure, type OpsResult, type OpsRow, type Withheld } from '../core/helpers/operationsSheet';
+import { countProblems, fileProblems, requestsOn, type FileProblem, type FileProblemCount } from '../core/helpers/opsFileCheck';
+import { riyadhDay } from '../core/helpers/aviationProfit';
 import { READERS, type Caller } from './access';
 
 /** Different prices taken for one ticket before it just goes to Andrew. */
 export const PRICES_ALLOWED = 3;
 
-export interface OpsAnswer extends OpsResult { rows: number; /** Never on an operations account's answer. */ why?: Withheld[]; notCompared?: number }
+/** Requests in one file that are checked for stray and missing tickets. Operations export one. */
+export const REQUESTS_CHECKED = 12;
+
+export interface OpsAnswer extends OpsResult {
+  rows: number;
+  /** The file is not the request it says it is: how many tickets say so. */
+  problem?: FileProblemCount;
+  /** Why the file could not be checked for that. */
+  unchecked?: 'NO_REQUEST' | 'TOO_MANY';
+  /** Never on an operations account's answer. */
+  why?: Withheld[]; notCompared?: number; problems?: FileProblem[];
+}
 
 const chunks = <T,>(a: T[], n: number) => Array.from({ length: Math.ceil(a.length / n) }, (_, i) => a.slice(i * n, i * n + n));
 
@@ -35,11 +48,12 @@ async function all<R>(page: (from: number, to: number) => PromiseLike<{ data: un
   }
 }
 
-const COLS = 'id, ticket_no, source, date, amount, commission, total_doc, req_num, pnr, status, currency, original_currency, original_amount, fx_rate, confirmed_by, report_name';
+const COLS = 'id, ticket_no, source, date, amount, commission, total_doc, req_num, pnr, status, currency, original_currency, original_amount, fx_rate, confirmed_by, report_name, passenger_name, transaction_type, related_ticket, adjustment';
 const toTicket = (r: any) => ({ id: r.id, ticketNo: r.ticket_no ?? '', source: r.source ?? '', date: r.date ?? '', amount: Number(r.amount) || 0,
   commission: Number(r.commission) || 0, totalDoc: Number(r.total_doc) || 0, reqNum: r.req_num ?? '', pnr: r.pnr ?? undefined, status: r.status ?? undefined,
   currency: r.currency ?? undefined, originalCurrency: r.original_currency ?? undefined, originalAmount: r.original_amount == null ? undefined : Number(r.original_amount),
-  fxRate: r.fx_rate == null ? undefined : Number(r.fx_rate), confirmedBy: r.confirmed_by ?? undefined, reportName: r.report_name ?? undefined }) as unknown as Ticket;
+  fxRate: r.fx_rate == null ? undefined : Number(r.fx_rate), confirmedBy: r.confirmed_by ?? undefined, reportName: r.report_name ?? undefined,
+  passengerName: r.passenger_name ?? undefined, transactionType: r.transaction_type ?? undefined, relatedTicket: r.related_ticket ?? undefined, adjustment: r.adjustment == null ? undefined : Number(r.adjustment) }) as unknown as Ticket;
 
 /** Our tickets the sheet's rows could be: by document, and by booking. Only those - never the whole ledger. */
 async function ourTickets(db: SupabaseClient, rows: OpsRow[]) {
@@ -93,6 +107,39 @@ async function keepsChanging(db: SupabaseClient, rows: OpsRow[], ledger: Ticket[
   return sent.filter(s => new Set([...(before.get(s.doc) ?? []), s.figure]).size > PRICES_ALLOWED).map(s => s.doc);
 }
 
+/**
+ * What the file has that it should not, and the other way round. Read on top
+ * of the tickets it names: everything our books hold under its requests, which
+ * is the only way to see one that was left out of it.
+ */
+async function strayOrMissing(db: SupabaseClient, csv: string, named: Ticket[]): Promise<Pick<OpsAnswer, 'unchecked'> & { list: FileProblem[] }> {
+  const rows = parseTeamSheet(csv).rows, reqs = requestsOn(rows);
+  if (!reqs.length) return { list: [], unchecked: 'NO_REQUEST' };
+  if (reqs.length > REQUESTS_CHECKED) return { list: [], unchecked: 'TOO_MANY' };
+  const books = new Map(named.map(t => [t.id, t]));
+  // reqs are letters and digits (reqParts), or a label with no number in it that no filter could be built from.
+  for (const under of await Promise.all(reqs.filter(r => /^[A-Z0-9]+$/.test(r)).map(r => all<any>(async (a, b) => db.from('tickets').select(COLS).ilike('req_num', `%${r}%`).order('id').range(a, b)))))
+    for (const r of under) books.set(r.id, toTicket(r));
+
+  const docs = [...new Set([...rows.flatMap(r => [r.serial, ...(r.emds ?? [])]), ...[...books.values()].map(t => ticketMatchKey(t.ticketNo || ''))].filter(Boolean))];
+  const [voids, chains, said, first] = await Promise.all([
+    Promise.all(chunks(docs, 200).map(c => all<{ ticket_no: string; pnr: string | null }>(async (a, b) => db.from('void_tickets').select('ticket_no, pnr').in('ticket_no', c).order('id').range(a, b)))),
+    Promise.all(chunks(docs, 200).flatMap(c => ['ticket_no', 'replaced_ticket'].map(k => all<{ ticket_no: string; replaced_ticket: string }>(async (a, b) =>
+      db.from('ticket_exchanges').select('ticket_no, replaced_ticket').in(k, c).order('ticket_no').order('replaced_ticket').order('source').order('period').range(a, b))))),
+    all<any>(async (a, b) => db.from('sheet_explanations').select('id, finding_key, fingerprint, note').order('id').range(a, b)),
+    db.from('airtable_tickets').select('issued_at').eq('deleted', false).not('issued_at', 'is', null).order('issued_at').limit(1),
+  ]);
+  if (first.error) throw new Error(first.error.message);
+  const v = voids.flat();
+  return { list: fileProblems(rows, [...books.values()], {
+    voided: v.map(x => x.ticket_no), voidRecords: v.map(x => ({ ticketNo: x.ticket_no, pnr: x.pnr ?? '' })),
+    chains: chains.flat().map(c => ({ ticketNo: c.ticket_no, replacedTicket: c.replaced_ticket })),
+    explanations: said.map(e => ({ id: e.id, findingKey: e.finding_key, fingerprint: e.fingerprint, note: e.note })),
+    // Our tickets from before their sheet began are not missing from it.
+    sheetStart: riyadhDay((first.data as { issued_at: string }[] | null)?.[0]?.issued_at ?? null),
+  }) };
+}
+
 /** The spellings the user said are one person, for the requests on the sheet. */
 async function onePerson(db: SupabaseClient, rows: OpsRow[]): Promise<string[][]> {
   const { data } = await db.from('app_settings').select('value').eq('key', 'same_people').maybeSingle();
@@ -120,8 +167,10 @@ export async function checkOperationsSheet(db: SupabaseClient, who: Caller, csv:
     catch { throw new SheetProblem(`Could not get the ${cur} rate for ${day || 'today'}, so there is no total yet. Try again in a moment, and tell Andrew if it keeps happening.`); }
   });
   const { out, list, notCompared } = withholdRows(inHomeCurrency(rows, rates), ledger, voided, changing);
-  const result: OpsAnswer = { ...operationsResult(rows, out, rates, await onePerson(db, rows)), rows: rows.length };
-  if (reader) return { ...result, why: list, notCompared };
+  const stray = await strayOrMissing(db, csv, ledger), wrong = countProblems(stray.list);
+  const result: OpsAnswer = { ...operationsResult(rows, out, rates, await onePerson(db, rows)), rows: rows.length,
+    ...(wrong ? { problem: wrong } : {}), ...(stray.unchecked ? { unchecked: stray.unchecked } : {}) };
+  if (reader) return { ...result, why: list, notCompared, problems: stray.list };
 
   const reqs = result.requests.map(r => r.req);
   const { error } = await db.from('audit_log').insert({
@@ -129,8 +178,11 @@ export async function checkOperationsSheet(db: SupabaseClient, who: Caller, csv:
     action: 'OPS_SHEET_CHECK', entity: fileName.slice(0, 200), entity_type: 'operations',
     detail: `${reqs.slice(0, 5).join(', ')}${reqs.length > 5 ? ` and ${reqs.length - 5} more` : ''} — ${rows.length} rows, ${result.withheld} tickets sent back to Andrew`
       + (list.length ? `: ${list.slice(0, 30).map(w => `${w.tickets.join('/')} (${w.why === 'PRICE_KEEPS_CHANGING' ? 'price changed too many times'
-        : `${w.why === 'REFUND_ABOVE' ? 'refund ' : ''}sheet ${w.sheet ?? 'blank'}, ours ${w.ours} ${w.currency}`})`).join('; ')}` : ''),
-    after_data: { withheld: list, notCompared },
+        : `${w.why === 'REFUND_ABOVE' ? 'refund ' : ''}sheet ${w.sheet ?? 'blank'}, ours ${w.ours} ${w.currency}`})`).join('; ')}` : '')
+      + (wrong ? `. Problem with the file - ${[['OTHER_REQUEST', 'of another request'], ['NOT_ON_SHEET', 'missing from it'], ['NOT_IN_BOOKS', 'not in our books']]
+        .map(([k, what]) => [stray.list.filter(p => p.kind === k), what] as const).filter(([l]) => l.length)
+        .map(([l, what]) => `${l.length} ${what}: ${l.slice(0, 15).map(p => p.ticket + (p.kind === 'OTHER_REQUEST' ? ` (${p.ourReq})` : '')).join(', ')}`).join('; ')}` : ''),
+    after_data: { withheld: list, notCompared, problems: stray.list },
   });
   // Without its record the check is not one Andrew can follow up: not answered.
   if (error) throw new Error(error.message);

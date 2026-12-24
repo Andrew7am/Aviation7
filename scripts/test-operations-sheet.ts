@@ -8,7 +8,7 @@
  */
 import Papa from 'papaparse';
 import { readOpsSheet, withholdRows, operationsResult, foreignRates, inHomeCurrency } from '../src/core/helpers/operationsSheet';
-import { checkOperationsSheet, PRICES_ALLOWED } from '../src/server/operationsCheck';
+import { checkOperationsSheet, PRICES_ALLOWED, REQUESTS_CHECKED } from '../src/server/operationsCheck';
 import { callerOf, READERS } from '../src/server/access';
 import { canRead } from '../src/services/AuditService';
 import { SHEET_HEADERS } from '../src/core/integrations/airtable';
@@ -143,6 +143,9 @@ const fakeDb = (tables: Tables, users: Record<string, { id: string; email: strin
     const api: any = {
       select: () => api, order: () => api,
       eq: (k: string, v: unknown) => { rows = rows.filter(r => r[k] === v); return api; },
+      not: (k: string) => { rows = rows.filter(r => r[k] != null); return api; },
+      ilike: (k: string, v: string) => { rows = rows.filter(r => String(r[k] ?? '').toUpperCase().includes(v.replace(/%/g, '').toUpperCase())); return api; },
+      limit: async (n: number) => ({ data: rows.slice(0, n), error: null }),
       in: (k: string, v: unknown[]) => { rows = rows.filter(r => v.includes(r[k])); return api; },
       overlaps: (k: string, v: unknown[]) => { rows = rows.filter(r => (r[k] ?? []).some((x: unknown) => v.includes(x))); return api; },
       range: async (x: number, y: number) => ({ data: rows.slice(x, y + 1), error: null }),
@@ -190,6 +193,52 @@ await (async () => {
     const seenAt = [];
     for (let i = 0; i < PRICES_ALLOWED; i++) seenAt.push((await checkOperationsSheet(fakeDb(db), ops, csv([{ t: A, net: String(1000 + i) }]), 'x.csv')).withheld);
     check('a price the team really corrected twice is still shown', seenAt, [0, 0, 0]);
+  }
+
+  console.log('\n5b. A file that is not the request it says it is');
+  {
+    const c4 = '4863000004', base = (): Tables => ({ tickets: [book(a, 900), book(b, 900)], void_tickets: [], airtable_tickets: [], ops_sheet_figures: [], audit_log: [] });
+    const two = [{ t: A, net: '1000' }, { t: B, net: '1000' }];
+    const send = (db: Tables, rows: Row[], who = ops) => checkOperationsSheet(fakeDb(db), who, csv(rows), 'x.csv');
+    const right = await send(base(), two);
+    check('the right file: nothing said', [right.problem, right.unchecked], [undefined, undefined]);
+
+    const stray = base(); stray.tickets[1].req_num = 'KSAML1111';
+    const other = await send(stray, two);
+    check('a ticket of another request', other.problem, { OTHER_REQUEST: 1, NOT_ON_SHEET: 0, NOT_IN_BOOKS: 0 });
+    check('operations are told how many, never which or whose', [JSON.stringify(other).includes('KSAML1111'), 'problems' in other], [false, false]);
+    check('and the record says it for Andrew', /1 of another request: 4863000002 \(KSAML1111\)/.test(stray.audit_log[0].detail), true);
+    const mine = await send(stray, two, admin);
+    check('the accounts that read the books see the ticket and both requests', mine.problems!.map(p => [p.kind, p.ticket, p.ourReq, p.sheetReq]), [['OTHER_REQUEST', '4863000002', 'KSAML1111', 'KSAML2533']]);
+
+    const short = base(); short.tickets.push(book(c4, 700));
+    check('a ticket of the request left out of the file', (await send(short, two)).problem, { OTHER_REQUEST: 0, NOT_ON_SHEET: 1, NOT_IN_BOOKS: 0 });
+    const near = base(); near.tickets.push({ ...book(c4, 700), req_num: 'KSAML25331' });
+    check('...but not one of a request whose number only starts the same', (await send(near, two)).problem, undefined);
+    const back = base(); back.tickets.push({ ...book(a, -500), id: 'r1', status: 'REFUND' });
+    check('a refund of ours the file does not show', (await send(back, two)).problem?.NOT_ON_SHEET, 1);
+    check('a ticket on the file we do not hold', (await send(base(), [...two, { t: '065-' + c4, net: '700' }])).problem, { OTHER_REQUEST: 0, NOT_ON_SHEET: 0, NOT_IN_BOOKS: 1 });
+    const avOnly = base(); avOnly.tickets.push({ ...book(a, -500), id: 'r2', status: 'REFUND', req_num: 'KSAML2533-AV' });
+    check('a refund kept by the aviation team is never hinted at', (await send(avOnly, two)).problem, undefined);
+
+    const f = (await import('../src/core/helpers/sheetMemory')), { compareTeamSheet } = await import('../src/core/helpers/teamSheetCompare'), { parseTeamSheet } = await import('../src/core/parsers/teamSheet');
+    const held = short.tickets.map(t => ({ id: t.id, ticketNo: t.ticket_no, source: t.source, date: t.date, amount: t.amount, commission: 0, totalDoc: t.total_doc, reqNum: t.req_num, pnr: t.pnr, status: t.status, currency: t.currency, reportName: t.report_name }));
+    const found = compareTeamSheet(parseTeamSheet(csv(two)).rows, held as any, ['KSAML2533']).findings.find(x => x.verdict === 'NOT_ON_SHEET')!;
+    short.sheet_explanations = [{ id: 'e', finding_key: f.explanationKey(found), fingerprint: f.fingerprint(found), note: 'known' }];
+    check('one Andrew ignored in Team Sheet Check says nothing', (await send(short, two)).problem, undefined);
+    /* 4863000002 is under KSAML1111 with them, KSAML2533 with us. */
+    const split = base(), filed = compareTeamSheet(parseTeamSheet(csv([{ t: B, net: '1000', req: 'KSAML1111' }])).rows, held as any, []).findings.find(x => x.verdict === 'REQ_DIFFERS')!;
+    const left = async () => [(await send(split, [two[0]])).problem?.NOT_ON_SHEET ?? 0, (await send(split, [{ ...two[1], req: 'KSAML1111' }])).problem?.OTHER_REQUEST ?? 0];
+    check('filed two ways: a problem on both files', await left(), [1, 1]);
+    split.sheet_explanations = [{ id: 'e', finding_key: f.explanationKey(filed), fingerprint: f.fingerprint(filed), note: 'known' }];
+    check('...ignored once by Andrew, on neither', await left(), [0, 0]);
+    split.tickets[1].amount = 950;
+    check('...until our figure changes', await left(), [1, 1]);
+
+    const many = Array.from({ length: REQUESTS_CHECKED + 1 }, (_, i) => ({ t: `065-48640000${String(i).padStart(2, '0')}`, net: '10', req: `KSAML${3000 + i}` }));
+    check('a whole sheet is said not to be checked', (await send(base(), many)).unchecked, 'TOO_MANY');
+    const swap = base(); swap.tickets[1].req_num = 'KSAML1111';
+    check('on a file of both requests it is one ticket, told once', (await send(swap, [...two, { t: '065-' + c4, net: '5', req: 'KSAML1111' }], admin)).problems!.filter(p => p.ticket === b).map(p => p.kind), ['OTHER_REQUEST']);
   }
 
   console.log('\n6. Who gets in');

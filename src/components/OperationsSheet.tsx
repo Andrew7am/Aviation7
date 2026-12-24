@@ -1,9 +1,11 @@
 import React, { useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Download, FileSpreadsheet, Loader2, LogOut, Plane, Search, Upload, X } from 'lucide-react';
+import { AlertTriangle, Check, Download, FileSpreadsheet, Loader2, LogOut, Plane, Search, Upload, X } from 'lucide-react';
 import { PageHeader } from './ui/PageHeader';
 import { supabase, logout } from '../utils/supabase';
 import { matchesSearch } from '../core/helpers/ticketIdentity';
-import type { OpsTotal, Withheld } from '../core/helpers/operationsSheet';
+import type { OpsName, OpsTotal, Withheld } from '../core/helpers/operationsSheet';
+import type { FileProblemCount, FileProblemKind } from '../core/helpers/opsFileCheck';
+import { doneKeys, doneState, readMarks, withMark, type DoneMarks } from '../core/helpers/doneNames';
 import { AED_TO_SAR, useSarTotal } from '../core/helpers/sarTotal';
 import type { OpsAnswer } from '../server/operationsCheck';
 
@@ -35,13 +37,18 @@ async function check(csv: string, fileName: string): Promise<OpsAnswer> {
   return j;
 }
 
+/** The names this account ticked as done, kept in this browser only. */
+const marksKey = async () => { const { data } = await supabase.auth.getSession(); return `opsDone|${data.session?.user?.id ?? ''}`; };
+const loadMarks = (key: string) => { try { return readMarks(localStorage.getItem(key), new Date()); } catch { return {}; } };
+
 /** What is on the screen, as a workbook. Never the part operations do not see. */
 async function exportReport(a: OpsAnswer, fileName: string) {
   const XLSX = await import('xlsx');
   const wb = XLSX.utils.book_new(), sheet = (name: string, rows: Record<string, unknown>[]) => XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(rows), name);
   const money = (t: OpsTotal) => ({ Tickets: t.tickets, Cost: t.cost, Refund: t.refund, Total: t.total, Currency: t.currency });
   sheet('Total', [...a.totals.map(money), { Total: a.sar, Currency: `Everything in SAR (AED x ${AED_TO_SAR})` },
-    ...(a.withheld ? [{ Tickets: a.withheld, Currency: 'to go back to Andrew, not in these totals' }] : [])]);
+    ...(a.withheld ? [{ Tickets: a.withheld, Currency: 'to go back to Andrew, not in these totals' }] : []),
+    ...(a.problem ? ['This file has a problem. Go back to Andrew before using it.', ...wrongWith(a.problem, a.requests.length === 1)].map(Currency => ({ Currency })) : [])]);
   sheet('By name', a.names.flatMap(n => n.totals.map((t, i) => ({ Name: n.name, ...money(t), 'In SAR': i === 0 ? n.sar : '', 'Also written as': i === 0 ? n.alsoWritten.join(' ; ') : '' }))));
   sheet('Tickets', a.tickets.map(t => ({ Ticket: t.ticket, Passenger: t.passenger, Request: t.req, Status: t.status, Issued: t.issued, Airline: t.airline,
     Cost: t.cost, Refund: t.noRefundAmount ? 'not on sheet' : t.refund, Currency: t.currency, 'As on the sheet': t.written ? `${fmt(t.written.cost - t.written.refund)} ${t.written.currency}` : '' })));
@@ -53,6 +60,16 @@ const WHY: Record<Withheld['why'], string> = {
   REFUND_ABOVE: 'Refund above what the supplier gave back',
   NO_COST: 'No cost on their sheet',
   PRICE_KEEPS_CHANGING: 'Price sent too many different ways',
+};
+
+/** What is wrong with the file, in counts: the most operations are told. */
+const wrongWith = (p: FileProblemCount, one: boolean) => [
+  p.OTHER_REQUEST && `${count(p.OTHER_REQUEST, 'ticket')} on it ${p.OTHER_REQUEST === 1 ? 'belongs' : 'belong'} to another request.`,
+  p.NOT_ON_SHEET && `${count(p.NOT_ON_SHEET, 'ticket or refund', 'tickets or refunds')} of ${one ? 'this request' : 'these requests'} ${p.NOT_ON_SHEET === 1 ? 'is' : 'are'} missing from it.`,
+  p.NOT_IN_BOOKS && `${count(p.NOT_IN_BOOKS, 'ticket or refund', 'tickets or refunds')} on it ${p.NOT_IN_BOOKS === 1 ? 'is' : 'are'} not recorded with Andrew yet.`,
+].filter((x): x is string => !!x);
+const PROBLEM: Record<FileProblemKind, string> = {
+  OTHER_REQUEST: 'We file it under another request', NOT_ON_SHEET: 'In our books, not on this file', NOT_IN_BOOKS: 'On this file, not in our books',
 };
 
 const th = 'px-3 py-2 text-micro font-bold text-slate-500 uppercase whitespace-nowrap';
@@ -76,6 +93,8 @@ export const OperationsSheet: React.FC = () => {
   const [person, setPerson] = useState('');
   const [sarOn, setSarOn] = useSarTotal();
   const [limit, setLimit] = useState(PAGE);
+  const [marks, setMarks] = useState<DoneMarks>({});
+  const keptAt = useRef('');
 
   const run = async (file: File) => {
     if (busy) return;
@@ -83,13 +102,30 @@ export const OperationsSheet: React.FC = () => {
     try {
       const csv = await asCsv(file);
       if (new Blob([csv]).size > MAX_BYTES) throw new Error('That file is too large. Export one request, or a shorter period.');
-      setAnswer(await check(csv, file.name));
+      const got = await check(csv, file.name);
+      keptAt.current = await marksKey();
+      setMarks(loadMarks(keptAt.current));
+      setAnswer(got);
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(false); }
   };
 
   const tickets = useMemo(() => (answer?.tickets ?? []).filter(t => (!person || t.names.includes(person)) && matchesSearch(`${t.ticket} ${t.passenger} ${t.req} ${t.airline}`, q)), [answer, q, person]);
-  const personName = answer?.names.find(n => n.key === person)?.name;
+  const chosen = answer?.names.find(n => n.key === person);
+  /** Every name with its tick: done, or ticked at a figure that has moved since. */
+  const ticks = useMemo(() => new Map((answer?.names ?? []).map(n => {
+    const keys = doneKeys(n, answer!.tickets, fileName);
+    return [n.key, { keys, ...doneState(marks, keys, n.totals) }];
+  })), [answer, marks, fileName]);
+  const doneCount = [...ticks.values()].filter(t => t.done).length;
+  const isDone = (key: string) => !!ticks.get(key)?.done;
+  const tick = (n: OpsName) => {
+    const t = ticks.get(n.key)!;
+    /* From what is kept, not from the screen: a second tab may have ticked since. */
+    const next = withMark({ ...marks, ...loadMarks(keptAt.current) }, t.keys, n.totals, !t.done, new Date());
+    setMarks(next);
+    try { localStorage.setItem(keptAt.current, JSON.stringify(next)); } catch { /* private window: this session only */ }
+  };
 
   return (
     <div className="p-4 sm:p-6 space-y-4 font-sans">
@@ -120,6 +156,21 @@ export const OperationsSheet: React.FC = () => {
       )}
 
       {answer && (<>
+        {answer.problem && (
+          <div role="alert" className="bg-red-50 border border-red-300 rounded-lg px-4 py-3 flex items-start gap-3">
+            <AlertTriangle className="w-5 h-5 text-red-600 mt-0.5 shrink-0" aria-hidden="true" />
+            <div className="text-sm text-red-900">
+              <b>This file has a problem. Go back to Andrew before you use it.</b>
+              <ul className="mt-1 space-y-0.5">{wrongWith(answer.problem, answer.requests.length === 1).map(w => <li key={w}>{w}</li>)}</ul>
+            </div>
+          </div>
+        )}
+        {answer.unchecked && (
+          <div role="status" className="bg-amber-50 border border-amber-300 rounded-lg px-4 py-3 text-sm text-amber-900">
+            {answer.unchecked === 'TOO_MANY' ? 'This file has too many requests to be checked for tickets that are missing or belong to another request. Export one request at a time.'
+              : 'This file has no request number on it, so it was not checked for tickets that are missing or belong to another request. Check with Andrew.'}
+          </div>
+        )}
         {answer.withheld > 0 && (
           <div role="status" className="bg-amber-50 border border-amber-300 rounded-lg px-4 py-3 flex items-start gap-3">
             <AlertTriangle className="w-5 h-5 text-amber-600 mt-0.5 shrink-0" aria-hidden="true" />
@@ -133,6 +184,7 @@ export const OperationsSheet: React.FC = () => {
         <div className="bg-white border border-slate-200 rounded-lg">
           <div className="px-3 py-2.5 border-b border-slate-200 flex flex-wrap items-center gap-x-4 gap-y-2">
             <span className="text-sm font-semibold text-slate-800">{answer.requests.length === 1 ? `${answer.requests[0].req} total` : `Total of ${answer.requests.length} requests`}</span>
+            {answer.problem && <span className="text-xs font-semibold text-red-700">Not final: check with Andrew first</span>}
             {answer.withheld > 0 && <span className="text-xs text-amber-700">without the {count(answer.withheld, 'ticket')} for Andrew</span>}
             <label className="ml-auto flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer">
               <input type="checkbox" checked={sarOn} onChange={e => setSarOn(e.target.checked)} /> Total in SAR (AED × {AED_TO_SAR})
@@ -172,32 +224,41 @@ export const OperationsSheet: React.FC = () => {
           <div className="bg-white border border-slate-200 rounded-lg">
             <div className="px-3 py-2.5 border-b border-slate-200 flex flex-wrap items-center gap-x-4 gap-y-1">
               <span className="text-sm font-semibold text-slate-800">Name by name ({answer.names.filter(n => n.key !== '(no name)').length})</span>
-              <span className="text-xs text-slate-500">Click a name to see its tickets.</span>
+              <span className="text-xs text-slate-500">Tick a name when you are done with it. Click the name to see its tickets.</span>
+              <span className="ml-auto text-xs font-medium text-slate-600 tabular-nums" role="status">{doneCount} done · {answer.names.length - doneCount} left</span>
             </div>
             <div className="overflow-auto max-h-[50vh]">
               <table className="w-full text-left text-sm">
                 <thead className="bg-slate-50 border-b border-slate-200 sticky top-0"><tr>
-                  <th className={th}>Name</th>{['Tickets', 'Cost', 'Refund', 'Total'].map(h => <th key={h} className={`${th} text-right`}>{h}</th>)}<th className={th}>Cur</th>
+                  <th className={`${th} w-10`}>Done</th><th className={th}>Name</th>{['Tickets', 'Cost', 'Refund', 'Total'].map(h => <th key={h} className={`${th} text-right`}>{h}</th>)}<th className={th}>Cur</th>
                   {sarOn && <th className={`${th} text-right`}>In SAR</th>}
                 </tr></thead>
-                <tbody>{answer.names.flatMap(n => n.totals.map((t, i) => (
-                  <tr key={n.key + t.currency} className={`tabular-nums ${i === n.totals.length - 1 ? 'border-b border-slate-100' : ''} ${person === n.key ? 'bg-blue-50' : ''}`}>
-                    <td className="px-3 py-2 align-top">{i === 0 && (
+                <tbody>{answer.names.flatMap(n => { const { done, was } = ticks.get(n.key)!; return n.totals.map((t, i) => (
+                  <tr key={n.key + t.currency} className={`tabular-nums ${i === n.totals.length - 1 ? 'border-b border-slate-100' : ''} ${person === n.key ? 'bg-blue-50' : done ? 'bg-slate-50' : ''}`}>
+                    <td className="p-0 align-top">{i === 0 && (
+                      <button type="button" role="checkbox" aria-checked={done} aria-label={`Done with ${n.name}`} title={done ? 'Done. Click to undo' : 'Mark as done'} onClick={() => tick(n)}
+                        className="group flex w-full justify-center px-3 py-2">
+                        <span className={`flex h-5 w-5 items-center justify-center rounded border ${done ? 'border-emerald-600 bg-emerald-600 text-white' : 'border-slate-300 bg-white group-hover:border-emerald-600'}`}>
+                          {done && <Check className="h-3.5 w-3.5" strokeWidth={3} aria-hidden="true" />}</span>
+                      </button>)}</td>
+                    <td className="px-3 py-2 align-top">{i === 0 && (<>
                       <button type="button" aria-pressed={person === n.key} onClick={() => { setPerson(p => (p === n.key ? '' : n.key)); setLimit(PAGE); }}
                         title={n.alsoWritten.length ? `Also written as: ${n.alsoWritten.join(' · ')}` : undefined}
-                        className="text-left font-medium text-slate-800 hover:text-blue-700">
+                        className={`text-left font-medium hover:text-blue-700 ${done ? 'text-slate-400' : 'text-slate-800'}`}>
                         {n.name}{n.alsoWritten.length > 0 && <span className="ml-1 text-xs font-normal text-slate-400">+{count(n.alsoWritten.length, 'spelling')}</span>}
-                      </button>)}</td>
-                    <td className="px-3 py-2 text-right text-slate-600">{t.tickets}</td>
-                    <td className="px-3 py-2 text-right text-slate-600">{fmt(t.cost)}</td>
-                    <td className="px-3 py-2 text-right text-red-700">{t.refund ? `−${fmt(t.refund)}` : ''}</td>
-                    <td className="px-3 py-2 text-right font-semibold text-slate-900">{fmt(t.total)}</td>
-                    <td className="px-3 py-2 text-slate-500">{t.currency}</td>
-                    {sarOn && <td className="px-3 py-2 text-right font-semibold text-blue-700">{i === 0 ? fmt(n.sar) : ''}</td>}
-                  </tr>)))}</tbody>
+                      </button>
+                      {was && <span className="mt-0.5 block text-xs text-amber-700">Changed since you marked it done: it was {was.map(w => `${fmt(w.total)} ${w.currency} on ${count(w.tickets, 'ticket')}`).join(' + ')}</span>}
+                    </>)}</td>
+                    <td className={`px-3 py-2 text-right ${done ? 'text-slate-400' : 'text-slate-600'}`}>{t.tickets}</td>
+                    <td className={`px-3 py-2 text-right ${done ? 'text-slate-400' : 'text-slate-600'}`}>{fmt(t.cost)}</td>
+                    <td className={`px-3 py-2 text-right ${done ? 'text-slate-400' : 'text-red-700'}`}>{t.refund ? `−${fmt(t.refund)}` : ''}</td>
+                    <td className={`px-3 py-2 text-right font-semibold ${done ? 'text-slate-400' : 'text-slate-900'}`}>{fmt(t.total)}</td>
+                    <td className={`px-3 py-2 ${done ? 'text-slate-400' : 'text-slate-500'}`}>{t.currency}</td>
+                    {sarOn && <td className={`px-3 py-2 text-right font-semibold ${done ? 'text-slate-400' : 'text-blue-700'}`}>{i === 0 ? fmt(n.sar) : ''}</td>}
+                  </tr>)); })}</tbody>
               </table>
             </div>
-            <p className="px-3 py-2 text-xs text-slate-500 border-t border-slate-100">One row naming several passengers is split evenly. The names add up to the total above.</p>
+            <p className="px-3 py-2 text-xs text-slate-500 border-t border-slate-100">One row naming several passengers is split evenly. The names add up to the total above. Your ticks are kept on this computer, for your account.</p>
           </div>
         )}
 
@@ -225,7 +286,13 @@ export const OperationsSheet: React.FC = () => {
               <Search className="w-4 h-4 text-slate-400" aria-hidden="true" />
               <input value={q} onChange={e => { setQ(e.target.value); setLimit(PAGE); }} placeholder="Search ticket, passenger, request" aria-label="Search the tickets"
                 className="flex-1 min-w-0 bg-transparent text-sm text-slate-700 focus:outline-none" />
-              {personName && <button type="button" onClick={() => setPerson('')} className="flex items-center gap-1 text-xs font-medium text-blue-700 bg-blue-50 rounded px-2 py-1">{personName} <X className="w-3 h-3" aria-label="Show every name" /></button>}
+              {chosen && (<>
+                <button type="button" onClick={() => setPerson('')} className="flex items-center gap-1 text-xs font-medium text-blue-700 bg-blue-50 rounded px-2 py-1">{chosen.name} <X className="w-3 h-3" aria-label="Show every name" /></button>
+                <button type="button" aria-pressed={isDone(chosen.key)} onClick={() => tick(chosen)}
+                  className={`flex items-center gap-1 whitespace-nowrap rounded border px-2 py-1 text-xs font-medium ${isDone(chosen.key) ? 'border-emerald-600 bg-emerald-600 text-white' : 'border-slate-300 text-slate-700 hover:border-emerald-600'}`}>
+                  <Check className="w-3 h-3" aria-hidden="true" /> {isDone(chosen.key) ? 'Done' : 'Mark as done'}
+                </button>
+              </>)}
               <span className="text-xs text-slate-400 tabular-nums whitespace-nowrap">{count(tickets.length, 'row')}</span>
             </div>
             <div className="overflow-x-auto">
@@ -257,6 +324,29 @@ export const OperationsSheet: React.FC = () => {
         )}
 
         {/* Sent only to the accounts that read the books. */}
+        {!!answer.problems?.length && (
+          <div className="bg-white border border-slate-200 rounded-lg">
+            <div className="px-3 py-2.5 border-b border-slate-200">
+              <div className="text-sm font-semibold text-slate-800">What is wrong with this file ({answer.problems.length})</div>
+              <div className="text-xs text-slate-500 mt-0.5">Operations are told only how many. Correct the request, or ignore the difference in Team Sheet Check, and the warning goes.</div>
+            </div>
+            <div className="overflow-auto max-h-96">
+              <table className="w-full text-left text-sm">
+                <thead className="bg-slate-50 border-b border-slate-200 sticky top-0"><tr>
+                  {['Ticket', 'Passenger', 'Problem', 'Our request', 'Request on the file'].map(h => <th key={h} className={th}>{h}</th>)}
+                </tr></thead>
+                <tbody>{answer.problems.map(p => (
+                  <tr key={p.ticket} className="border-b border-slate-100">
+                    <td className="px-3 py-2 font-mono text-slate-800">{p.ticket}</td>
+                    <td className="px-3 py-2 text-slate-700">{p.passenger || '—'}</td>
+                    <td className="px-3 py-2 text-slate-600">{p.refund ? 'Refund: ' : ''}{PROBLEM[p.kind]}</td>
+                    <td className="px-3 py-2 text-slate-600">{p.ourReq || '—'}</td>
+                    <td className="px-3 py-2 text-slate-600">{p.sheetReq || '—'}</td>
+                  </tr>))}</tbody>
+              </table>
+            </div>
+          </div>
+        )}
         {answer.why && (
           <div className="bg-white border border-slate-200 rounded-lg overflow-x-auto">
             <div className="px-3 py-2.5 border-b border-slate-200">
