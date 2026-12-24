@@ -57,6 +57,8 @@ const TONE: Record<Verdict, { chip: string; band: string; money: boolean }> = {
   REFUND_NOT_ON_SHEET:  { chip: 'bg-amber-100 text-amber-800',    band: 'border-amber-200',   money: true },
   REFUND_DIFFERS:       { chip: 'bg-amber-100 text-amber-800',    band: 'border-amber-200',   money: true },
   PRICE_DIFFERS:        { chip: 'bg-amber-100 text-amber-800',    band: 'border-amber-200',   money: true },
+  NAME_DIFFERS:         { chip: 'bg-amber-100 text-amber-800',    band: 'border-amber-200',   money: true },
+  OURS_LOOKS_WRONG:     { chip: 'bg-red-100 text-red-700',        band: 'border-red-200',     money: true },
   TWICE_ON_THEIR_SHEET: { chip: 'bg-amber-100 text-amber-800',    band: 'border-amber-200',   money: true },
   REFUND_OTHER_NUMBER:  { chip: 'bg-amber-100 text-amber-800',    band: 'border-amber-200',   money: true },
   NO_TICKET_NUMBER:     { chip: 'bg-amber-100 text-amber-800',    band: 'border-amber-200',   money: true },
@@ -104,10 +106,18 @@ const WHY: Record<Verdict, string> = {
     + ' full export it runs under three per cent — so only the gaps wider than that are'
     + ' listed here. Something on one of the two sides is wrong.',
   PRICE_DIFFERS:
-    'Both sides hold the ticket, in the same currency, at different prices — their net'
-    + ' against our payable and our fare, and neither agrees. A dollar ticket is compared in'
-    + ' the dollars it was bought in. Tickets priced in different currencies on the two sides'
-    + ' are never compared, because BSP bills in dirhams what their sheet prices in riyals.',
+    'Both sides hold the ticket and the money is not the same: their price against our payable'
+    + ' and our fare, in one currency or at the fixed rate between two. Also here: a ticket their'
+    + ' sheet gives no price, one it prices on two rows while we hold one, and a booking with more'
+    + ' purchases on one side than on the other - each names the figures and which side lacks what.',
+  NAME_DIFFERS:
+    'The ticket number is on both sides and the passenger is not the same: their row names somebody'
+    + ' who is nobody on that booking in our books. Usually their row carries another ticket\'s number -'
+    + ' the money then sits on the wrong passenger, or in the wrong file, on one of the two sides. Their'
+    + ' habit of writing the first passenger on every ticket of a group is not listed here.',
+  OURS_LOOKS_WRONG:
+    'Nothing to do with their sheet: our own books hold the same sale or the same refund of one ticket'
+    + ' twice, or refund more than the ticket cost. The file\'s total is wrong until it is settled.',
   TWICE_ON_THEIR_SHEET:
     'Their sheet states a refund for one ticket on more than one row. Their normal shape is'
     + ' two rows — one Issued, one Cancelled/Refunded — with only the second carrying a'
@@ -1124,6 +1134,7 @@ export const TeamSheetCheck: React.FC<Props> = ({
       'Our net':      f.ours.reduce((s, t) => s + (t.amount || 0), 0),
       'Our currency': f.ours[0]?.currency ?? '',
       'Passenger':    f.ours[0]?.passengerName ?? '',
+      'Name on their sheet': f.sheet?.name ?? '',
       'What it means': f.note,
     })));
     XLSX.utils.sheet_add_aoa(ws, [

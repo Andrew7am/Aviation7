@@ -98,6 +98,9 @@ export interface TeamSheetRow {
    * those EMDs looked absent from their sheet while it sat in this column.
    */
   emds?: string[];
+  /** The passenger, as their "Extracted Client Name" writes it. On a group's
+   *  rows it is often the first passenger's name on every ticket. */
+  name?: string;
 }
 
 export interface ParsedTeamSheet {
@@ -441,6 +444,7 @@ export function parseTeamSheet(text: string): ParsedTeamSheet {
     dept:    pick(headers, ['department']),
     member:  pick(headers, ['team members', 'team member', 'agent']),
     airline: pick(headers, ['airline', 'carrier']),
+    name:    pick(headers, ['extracted client name', 'passenger name', 'passenger', 'client name'], false),
     portal:  pick(headers, ['portal', 'supplier', 'source']),
     type:    pick(headers, ['ticket type']),
     emd:     pick(headers, ['emd number', 'emd numbers', 'emd no', 'emd'], false),
@@ -498,6 +502,7 @@ export function parseTeamSheet(text: string): ParsedTeamSheet {
       // Whichever of their request columns this row filled in.
       reqNum: (reqCols.map(i => at(r, i)).find(Boolean) ?? '').toUpperCase(),
       ticketType: at(r, col.type),
+      name: at(r, col.name),
       emds: teamSerials(at(r, col.emd)).map(d => d.serial).filter(x => /^\d{10}$/.test(x)),
     });
   }

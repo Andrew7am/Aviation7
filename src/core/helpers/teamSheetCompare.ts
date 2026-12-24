@@ -7,6 +7,7 @@ import { unconfirmed } from './supplierProof';
 import { explanationFor, type Explanation } from './sheetMemory';
 import { PROFIT_FROM } from '../config/profit';
 import { isHiddenProfit, withoutAvMark } from './aviationMark';
+import { movementGap, pricedTwice, strangerOn, twiceInOurs } from './sameTicketChecks';
 
 /**
  * Their sheet against our ledger, before a flight sheet is signed off.
@@ -297,6 +298,8 @@ export type Verdict =
   | 'REFUND_NOT_ON_SHEET'
   | 'REFUND_DIFFERS'
   | 'PRICE_DIFFERS'
+  | 'NAME_DIFFERS'
+  | 'OURS_LOOKS_WRONG'
   | 'TWICE_ON_THEIR_SHEET'
   | 'REFUND_OTHER_NUMBER'
   | 'NO_TICKET_NUMBER'
@@ -354,6 +357,8 @@ export const VERDICT_LABEL: Record<Verdict, string> = {
   REFUND_NOT_ON_SHEET:  'Refunded, their sheet does not say so',
   REFUND_DIFFERS:       'Refund differs',
   PRICE_DIFFERS:        'Price differs',
+  NAME_DIFFERS:         'Another passenger on their sheet',
+  OURS_LOOKS_WRONG:     'Our own books look wrong on it',
   TWICE_ON_THEIR_SHEET: 'Their sheet refunds it twice',
   REFUND_OTHER_NUMBER:  'Their refund row names another ticket of the booking',
   NO_TICKET_NUMBER:     'Issued with no ticket number',
@@ -376,6 +381,10 @@ export const VERDICT_RANK: Record<Verdict, number> = {
   // Both hold the ticket, in the same currency, at different prices. What
   // a file is closed on, so worth seeing before anything cosmetic.
   PRICE_DIFFERS: 5.1,
+  // Entered twice, or refunded above what it cost: a total nobody can trust.
+  OURS_LOOKS_WRONG: 2.8,
+  // The number agrees and the person does not: one of the two is another ticket's.
+  NAME_DIFFERS: 5.15,
   // Their own record disagrees with itself, so nothing can be compared
   // against it until they settle on one figure.
   TWICE_ON_THEIR_SHEET: 5.2,
@@ -790,6 +799,9 @@ export const REFUND_FLOOR = 50;
  *  tickets, the ten riyals on Ibtekar's, NSA's 2.25. What is left above it
  *  is a different price. */
 export const PRICE_FLOOR = 15;
+/** One number written in two currencies: within this. A dirham figure turned
+ *  into riyals is 2.1% away, so under half of that is not a conversion. */
+const SAME_NUMBER = 0.01;
 /** Units to the dollar: the dirham and the riyal are pegged. */
 const PEG: Record<string, number> = { USD: 1, AED: 3.6725, SAR: 3.75 };
 /** A figure in one pegged currency, in another; null where either is not pegged. */
@@ -1670,7 +1682,7 @@ export function compareTeamSheet(
           if (inOurs != null) {
             const payable = issuedOurs.reduce((n, t) => n + Math.abs(t.amount || 0), 0);
             const fare = issuedOurs.reduce((n, t) => n + Math.abs(t.totalDoc || t.amount || 0), 0);
-            const sameNumber = [payable, fare].some(v => Math.abs(theirs - v) <= Math.max(0.5, v * 0.005));
+            const sameNumber = [payable, fare].some(v => Math.abs(theirs - v) <= Math.max(0.5, v * SAME_NUMBER));
             const gap = [payable, fare].map(v => inOurs - v).sort((a, b) => Math.abs(a) - Math.abs(b))[0];
             if (sameNumber || (Math.abs(gap) >= Math.max(PRICE_FLOOR, payable * 0.03) && !priceReviewed(priced[0]))) {
               findings.push({ ...base, sheet: priced[0], verdict: 'PRICE_DIFFERS',
@@ -1975,6 +1987,101 @@ export function compareTeamSheet(
     });
   }
 
+  /* ── the same ticket, read once more ──────────────────────────────────
+     Whose it is, whether our own books hold it twice, and - on a booking
+     reference - whether both sides hold every purchase. See
+     sameTicketChecks. */
+  const namesOn = (ts: Ticket[]) => ts.map(t => t.passengerName || '').filter(Boolean);
+  // An export with no price column says nothing about any one price.
+  const theyPrice = sheet.some(r => (r.cost ?? 0) > 0);
+  for (const [serial, rows] of theirBySerial) {
+    const live = rows.filter(r => r.status !== 'VOID' && r.status !== 'ON_HOLD');
+    const ours = [...(ourBySerial.get(serial) ?? []), ...(refundsFor.get(serial) ?? [])];
+    if (!live.length || !ours.length || voidedSet.has(serial)) continue;
+    const at = (r: TeamSheetRow) => ({ ...UNSOURCED, serial, airlineCode: r.airlineCode, pnr: r.pnr, sheet: r, ours,
+      reqNum: (ours.find(t => reqKey(t.reqNum || ''))?.reqNum || '').trim(), theirReq: (r.reqNum || '').trim() });
+
+    const mates = namesOn([...ours.flatMap(t => pnrParts(t.pnr)).flatMap(p => ourByPnr.get(p) ?? []),
+      ...live.flatMap(r => r.siblings).flatMap(s => ourBySerial.get(s) ?? [])]);
+    const odd = live.map(r => ({ r, name: strangerOn(r.name, namesOn(ours), mates) })).find(x => x.name);
+    if (odd) {
+      const pnrs = [...new Set(ours.flatMap(t => pnrParts(t.pnr)))];
+      const otherPnr = pnrs.length && pnrParts(odd.r.pnr).length && !pnrParts(odd.r.pnr).some(p => pnrs.includes(p));
+      /* Their name and PNR on a ticket of ours by another number: that is the
+         number their row should carry. */
+      const meant = otherPnr ? [...new Set(pnrParts(odd.r.pnr).flatMap(p => ourByPnr.get(p) ?? [])
+        .filter(t => !strangerOn(odd.r.name, namesOn([t]), [])).map(t => t.ticketNo))].filter(Boolean) : [];
+      findings.push({ ...at(odd.r), verdict: 'NAME_DIFFERS',
+        note: `Their row ${odd.r.rowNo} names ${odd.name}; we hold it for ${namesOn(ours)[0]}, and nobody by their name is on that booking.`
+          + (otherPnr ? ` Their PNR is ${odd.r.pnr}, ours ${pnrs.join(', ')}: their row most likely carries another ticket's number`
+              + (meant.length ? ` - it reads like ${meant.slice(0, 3).join(' or ')}.` : '.') : '') });
+    }
+
+    /* Their figure left out. A sale with no price, and a refund from 9 Nov on
+       with no Refund Amount, had nothing to compare and read as agreeing. */
+    const said = (v: Verdict) => findings.some(f => f.verdict === v && f.serial === serial);
+    const saleRows = theyPrice || live.some(r => r.cost === 0) ? live.filter(r => r.status !== 'REFUNDED') : [];
+    const cost = ours.filter(t => (t.amount || 0) > 0).reduce((n, t) => n + (t.amount || 0), 0);
+    if (saleRows.length && live.every(r => !r.cost) && !live.some(r => r.couponOf) && cost > PRICE_FLOOR && !said('PRICE_DIFFERS'))
+      findings.push({ ...at(saleRows[0]), verdict: 'PRICE_DIFFERS',
+        note: `Their sheet has no price on it; we hold ${money(cost)} ${ours[0].currency || ''}. What it was charged at is missing on their side.` });
+    const got = -ours.filter(isRefund).reduce((n, t) => n + (t.amount || 0), 0);
+    const unsaid = live.filter(r => r.status === 'REFUNDED');
+    if (got > REFUND_FLOOR && unsaid.length && unsaid.every(priceReviewed) && live.every(r => r.refund == null)
+        && !unsaid.some(r => r.cost != null && Math.abs(r.cost - got) <= Math.max(0.5, got * 0.005)) && !said('REFUND_DIFFERS'))
+      findings.push({ ...at(unsaid[0]), verdict: 'REFUND_DIFFERS',
+        note: `Their refund row has no Refund Amount; our books hold ${money(got)} ${ours[0].currency || ''} back. What operations gets back is missing on their side.` });
+
+    if (isTicketNumber(serial)) {
+      /* Two rows at one figure are two halves when their sheet states the
+         sum: a refund paid back in two equal parts, two bags at one price. */
+      const near = (v: number | null, total: number) => v != null && Math.abs(v - total) <= Math.max(Math.min(PRICE_FLOOR, total * 0.1), total * 0.03);
+      const twice = twiceInOurs(ours).filter((t, _, g) => {
+        const total = g.reduce((n, x) => n + Math.abs(x.amount || 0), 0), cur = (t.currency || '').toUpperCase();
+        const stated = live.map(r => ({ r, v: isRefund(t) ? r.refund : r.status === 'REFUNDED' ? null : r.cost })).filter(x => (x.v ?? 0) > 0);
+        return !near(stated.reduce((n, x) => n + (convertPeg(x.v!, (x.r.currency || cur).toUpperCase(), cur) ?? 0), 0), total);
+      });
+      const sales = ours.filter(t => (t.amount || 0) > 0), back = ours.filter(isRefund);
+      const paid = Math.max(sales.reduce((n, t) => n + (t.amount || 0), 0), sales.reduce((n, t) => n + (t.totalDoc || t.amount || 0), 0));
+      const returned = -back.reduce((n, t) => n + (t.amount || 0), 0);
+      /* A reissue is refunded with the fare of the ticket it replaced. */
+      const reissued = chainOf(serial, chains).documents.length > 1
+        || rows.some(r => /reissue/i.test(`${r.rawStatus} ${r.ticketType}`));
+      const cur = (ours[0].currency || '').toUpperCase(), oneCur = ours.every(t => (t.currency || '').toUpperCase() === cur);
+      if (twice.length)
+        findings.push({ ...at(live[0]), verdict: 'OURS_LOOKS_WRONG',
+          note: `Our books hold the same ${isRefund(twice[0]) ? 'refund' : 'sale'} ${twice.length} times: ${twice.map(t => `${money(Math.abs(t.amount || 0))} on ${t.date || 'no date'} (${t.source})`).join(' and ')}.`
+            + ' One ticket is sold once and refunded once - check which row is the supplier\'s.' });
+      else if (oneCur && paid > 0 && !reissued && returned - paid >= PRICE_FLOOR)
+        findings.push({ ...at(live[0]), verdict: 'OURS_LOOKS_WRONG',
+          note: `Our books refund ${money(returned)} ${cur} on a ticket that cost ${money(paid)}. Either the refund is another ticket's, or part of this one's cost is not recorded.` });
+    }
+
+    if (isTicketNumber(serial) && !said('PRICE_DIFFERS')) {
+      const p = pricedTwice(live, ours, convertPeg, PRICE_FLOOR, (r, v, cur) =>
+        (r.emds ?? []).some(e => ourBySerial.has(e))
+        || pnrParts(r.pnr).flatMap(x => ourByPnr.get(x) ?? []).some(t => (t.amount || 0) > 0 && (t.currency || '').toUpperCase() === cur
+          && ticketMatchKey(t.ticketNo || '') !== serial && !theirSerials.has(ticketMatchKey(t.ticketNo || ''))
+          && [t.amount || 0, t.totalDoc || 0].some(a => Math.abs(a - v) <= Math.max(PRICE_FLOOR, v * 0.03))));
+      const each = (r: TeamSheetRow) => `${money(r.cost ?? 0)} ${r.currency}`;
+      if (p) {
+        findings.push({ ...at(p.extra[0]), verdict: 'PRICE_DIFFERS',
+          note: `Their sheet prices it ${p.all.length} times (${p.all.map(r => `${each(r)} on row ${r.rowNo}${r.reqNum ? `, ${r.reqNum}` : ''}`).join('; ')}); we hold ${money(p.held)} ${p.currency}. `
+            + (p.again ? 'The same price is written twice: one of the rows is extra.'
+              : `${p.extra.map(each).join(' and ')} is not in our books under this number or this booking: a purchase we lack, or a row written twice.`) });
+      }
+    }
+
+    if (isReference(serial)) {
+      const m = movementGap(live, ourBySerial.get(serial) ?? [], convertPeg, PRICE_FLOOR, priceReviewed);
+      if (m && !findings.some(f => f.verdict === 'PRICE_DIFFERS' && f.serial === serial))
+        findings.push({ ...at(m.row ?? live[0]), verdict: 'PRICE_DIFFERS',
+          note: `${serial} is a booking, and the purchases on it are not the same: ${m.theirs.length} on their sheet (${m.theirs.map(money).join(' + ')}),`
+            + ` ${m.ours.length} in our books (${m.ours.map(money).join(' + ')} ${m.currency}) - ${money(Math.abs(m.gap))}`
+            + (m.theirs.length === m.ours.length ? ' apart.' : m.gap > 0 ? ' is not in our books.' : ' is not on their sheet.') });
+    }
+  }
+
   /* ── where each one was bought ────────────────────────────────────────
      One pass over the finished list rather than a field set at fifteen
      call sites: the void branch swaps `sheet` for the priced row after
@@ -2080,8 +2187,10 @@ export function compareTeamSheet(
       // tickets' own.
       // The very same figure in another currency: one side wrote the currency wrong.
       const raw = Math.abs(r.cost ?? 0);
-      const sameNumber = across && [payable, fare].some(v => Math.abs(raw - v) <= Math.max(0.5, v * 0.005));
-      if (!sameNumber && Math.abs(gap) < Math.max(PRICE_FLOOR, each * 0.05)) continue;
+      const sameNumber = across && [payable, fare].some(v => Math.abs(raw - v) <= Math.max(0.5, v * SAME_NUMBER));
+      /* The same few dirhams a ticket is let off alone, for each in the cell.
+         A twentieth of the figure let 250.00 on UAEVP254's two tickets go by. */
+      if (!sameNumber && Math.abs(gap) < (bigGroup ? Math.max(PRICE_FLOOR, each * 0.05) : PRICE_FLOOR * docs.length)) continue;
       if (!sameNumber && priceReviewed(r)) continue;
       if (findings.some(f => f.verdict === 'PRICE_DIFFERS' && docs.includes(f.serial))) continue;
       const missingDocs = docs.filter(d => !ourBySerial.has(d));

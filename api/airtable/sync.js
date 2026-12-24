@@ -265,6 +265,7 @@ function parseTeamSheet(text) {
     dept: pick(headers, ["department"]),
     member: pick(headers, ["team members", "team member", "agent"]),
     airline: pick(headers, ["airline", "carrier"]),
+    name: pick(headers, ["extracted client name", "passenger name", "passenger", "client name"], false),
     portal: pick(headers, ["portal", "supplier", "source"]),
     type: pick(headers, ["ticket type"]),
     emd: pick(headers, ["emd number", "emd numbers", "emd no", "emd"], false),
@@ -329,6 +330,7 @@ function parseTeamSheet(text) {
       // Whichever of their request columns this row filled in.
       reqNum: (reqCols.map((i2) => at(r, i2)).find(Boolean) ?? "").toUpperCase(),
       ticketType: at(r, col.type),
+      name: at(r, col.name),
       emds: teamSerials(at(r, col.emd)).map((d) => d.serial).filter((x) => /^\d{10}$/.test(x))
     });
   }
@@ -696,7 +698,9 @@ function fingerprint(f) {
     f.sheet?.currency ?? "",
     ours,
     (f.theirReq || "").toUpperCase(),
-    (f.reqNum || "").toUpperCase()
+    (f.reqNum || "").toUpperCase(),
+    // A name explained is that name: another one is another question.
+    ...f.verdict === "NAME_DIFFERS" ? [(f.sheet?.name || "").toUpperCase()] : []
   ].join("|");
 }
 function explanationFor(f, byKey) {
@@ -713,6 +717,777 @@ var MARK = /(^|[^A-Z0-9])AV\s*$/i;
 var isAviationMarked = (req) => MARK.test((req || "").trim());
 var withoutAvMark = (req) => (req || "").trim().replace(MARK, "").replace(/[\s\-_/|,;]+$/, "").trim();
 var isHiddenProfit = (t) => isAviationMarked(t.reqNum) && (t.amount || 0) < 0 && (t.status || "").toUpperCase() !== "FUND";
+
+// src/core/integrations/airtableRequests.ts
+var isFlyadealRow = (r) => /flyadeal/i.test(r.airline || "") || /^\s*f3\b/i.test(r.portal || "");
+var isFlyadealTicket = (source) => /flyadeal/i.test(source || "");
+var isFlydubaiRow = (r) => /fly\s*dubai/i.test(r.airline || "") || /fly\s*dubai|^\s*fz\b/i.test(r.portal || "");
+var isFlydubaiTicket = (source) => /fly\s*dubai/i.test(source || "");
+var isAirArabiaRow = (r) => /air\s*arabia/i.test(r.airline || "") || /air\s*arabia|^\s*g9\b/i.test(r.portal || "");
+var isAirArabiaTicket = (source) => /air\s*arabia/i.test(source || "");
+var pnrVendorOfRow = (r) => isFlyadealRow(r) ? "F3" : isFlydubaiRow(r) ? "FZ" : isAirArabiaRow(r) ? "G9" : "";
+var pnrVendorOfTicket = (source) => isFlyadealTicket(source) ? "F3" : isFlydubaiTicket(source) ? "FZ" : isAirArabiaTicket(source) ? "G9" : "";
+var pnrParts = (p) => (p || "").toUpperCase().split(/[|,/\s]+/).filter(Boolean);
+var one2 = (req) => {
+  const parts = (req || "").split(",").map((x) => x.trim().toUpperCase()).filter(Boolean);
+  return parts.length === 1 ? parts[0] : parts.length ? "TWO" : "";
+};
+var held = (s) => /hold/i.test(s || "");
+var refundRow = (status) => /refund/i.test(status || "");
+var refundOurs = (status) => /refund/i.test(status || "");
+var add = (m, k, refund, req) => {
+  const e = m.get(k) ?? { sale: [], refund: [] };
+  (refund ? e.refund : e.sale).push(req);
+  m.set(k, e);
+};
+var rowsFor = (e, refund) => !e ? [] : refund ? e.refund : e.sale.length ? e.sale : e.refund;
+var single = (reqs) => {
+  const s = new Set(reqs);
+  return s.size === 1 && !s.has("TWO") ? [...s][0] : "";
+};
+var nearDay = (issued, date) => {
+  const a = Date.parse(String(issued || "").slice(0, 10)), b = Date.parse(String(date || "").slice(0, 10));
+  return !Number.isNaN(a) && !Number.isNaN(b) && Math.abs(a - b) / 864e5 <= BOOKING_DAYS_APART;
+};
+function requestsFor(missing, rows) {
+  const out = requestsAmong(missing, rows);
+  const done = new Set(out.map((f) => f.id));
+  for (const t of missing) {
+    if (done.has(t.id) || !t.date || !isBookingRef(t.ticketNo)) continue;
+    const near = rows.filter((r) => nearDay(r.issued, t.date));
+    if (near.length && near.length < rows.length) out.push(...requestsAmong([t], near));
+  }
+  return out;
+}
+function requestsAmong(missing, rows) {
+  const byDoc = /* @__PURE__ */ new Map();
+  const byPnr = /* @__PURE__ */ new Map();
+  for (const r of rows) {
+    if (held(r.status)) continue;
+    const req = one2(r.req_num);
+    if (!req) continue;
+    const refund = refundRow(r.status);
+    const v = pnrVendorOfRow(r);
+    if (v) for (const p of pnrParts(r.pnr)) add(byPnr, `${v}:${p}`, refund, req);
+    for (const d of new Set([...r.serials, ...teamSerials(r.emd || "").map((x) => x.serial)].map(docKey).filter(Boolean)))
+      add(byDoc, d, refund, req);
+  }
+  const out = [];
+  for (const t of missing) {
+    const refund = refundOurs(t.status);
+    const byNo = single(rowsFor(byDoc.get(docKey(t.ticketNo)), refund));
+    if (byNo) {
+      out.push({ id: t.id, ticketNo: t.ticketNo, req: byNo, how: "ticket number" });
+      continue;
+    }
+    const v = pnrVendorOfTicket(t.source);
+    if (!v) continue;
+    const f = single(pnrParts(t.pnr || t.ticketNo).flatMap((p) => rowsFor(byPnr.get(`${v}:${p}`), refund)));
+    if (f) out.push({ id: t.id, ticketNo: t.ticketNo, req: f, how: v === "F3" ? "flyadeal PNR" : v === "G9" ? "Air Arabia PNR" : "flydubai PNR" });
+  }
+  return out;
+}
+
+// src/core/helpers/reqTokens.ts
+function reqTokensOf(req) {
+  return [...(req || "").toUpperCase().matchAll(/[A-Z]{2,6}\d{2,6}(?!\d)/g)].map((m) => m[0]);
+}
+
+// src/core/helpers/aviationProfit.ts
+var ourPart = (t, fallback = "") => ({
+  id: t.id,
+  ticketNo: t.ticketNo || t.pnr || "",
+  req: t.reqNum || "",
+  currency: (t.currency || fallback).toUpperCase(),
+  amount: Number(t.amount) || 0,
+  commission: Number(t.commission) || 0,
+  ...t.originalCurrency && t.originalAmount ? { origCurrency: t.originalCurrency.toUpperCase(), origAmount: Number(t.originalAmount) } : {}
+});
+var TO_SAR = { SAR: 1, AED: 3.75 / 3.6725, USD: 3.75 };
+var toCurrency = (v, from, to) => {
+  const f = TO_SAR[(from || "").toUpperCase()], t = TO_SAR[(to || "").toUpperCase()];
+  return f && t ? v * f / t : null;
+};
+var r2 = (n) => Math.round(n * 100) / 100;
+var riyadhDay = (iso) => {
+  const t = Date.parse(iso || "");
+  return Number.isNaN(t) ? "" : new Date(t + 3 * 36e5).toISOString().slice(0, 10);
+};
+var nearDay2 = (a, b) => {
+  const x = Date.parse(a), y = Date.parse(String(b || "").slice(0, 10));
+  return !Number.isNaN(x) && !Number.isNaN(y) && Math.abs(x - y) / 864e5 <= BOOKING_DAYS_APART;
+};
+var longRef = (pnr) => {
+  const k = ticketMatchKey(pnr || "");
+  return k && isBookingRef(k) && k.length >= 10 ? k : "";
+};
+function aviationProfit(rows, ledger, from = PROFIT_FROM, to = "", voided = [], opts = {}) {
+  const only = new Set((opts.only ?? []).flatMap(reqTokensOf));
+  const mineRow = (r) => !only.size || reqTokensOf(r.req_num).some((x) => only.has(x));
+  const gone = new Set([...voided].map(ticketMatchKey).filter(Boolean));
+  const ourNos = new Set(ledger.flatMap((t) => [ticketMatchKey(t.ticketNo || ""), longRef(t.pnr)]).filter(Boolean));
+  const docsOf = (r) => [...new Set([...r.serials, ...teamSerials(r.emd || "").map((x) => x.serial)].map(ticketMatchKey).filter((k) => k && (!isBookingRef(k) || ourNos.has(k))))];
+  const isSale = (r) => /^(issued|reissue)$/i.test((r.status || "").trim());
+  const onSaleRows = new Set(rows.filter((r) => isSale(r) && (r.net_cost ?? 0) > 0).flatMap(docsOf));
+  const ourBack = /* @__PURE__ */ new Map(), ourSold = /* @__PURE__ */ new Map();
+  for (const t of ledger) {
+    const k = ticketMatchKey(t.ticketNo || "");
+    if (!k) continue;
+    const m = (t.amount || 0) < 0 ? ourBack : ourSold, key = `${k}|${(t.currency || "").toUpperCase()}`;
+    m.set(key, (m.get(key) ?? 0) + Math.abs(t.amount || 0));
+  }
+  const near = (a, b) => Math.abs(a - b) <= Math.max(0.5, b * 5e-3);
+  const refundInNetCost = (r) => r.refund_amount == null && (r.net_cost ?? 0) > 0 && (() => {
+    const cur = (r.currency || "").toUpperCase();
+    const back = docsOf(r).reduce((n, d) => n + (ourBack.get(`${d}|${cur}`) ?? 0), 0);
+    const sold = docsOf(r).reduce((n, d) => n + (ourSold.get(`${d}|${cur}`) ?? 0), 0);
+    return back > 0 && near(r.net_cost ?? 0, back) && !near(r.net_cost ?? 0, sold);
+  })();
+  const refundedSale = (r) => !!opts.refunded && /cancel|refund/i.test(r.status || "") && docsOf(r).length > 0 && !docsOf(r).some((d) => onSaleRows.has(d)) && !refundInNetCost(r);
+  const priced = rows.filter((r) => (isSale(r) || refundedSale(r)) && (r.net_cost ?? 0) > 0).filter((r) => {
+    const d = riyadhDay(r.issued_at);
+    return d >= from && (!to || d <= to);
+  });
+  const parent = priced.map((_, i) => i);
+  const find = (i) => parent[i] === i ? i : parent[i] = find(parent[i]);
+  const owner = /* @__PURE__ */ new Map();
+  const bookingKey = (r) => {
+    const v = pnrVendorOfRow(r);
+    return v && !docsOf(r).length ? `${v}:${(r.pnr || "").toUpperCase().trim()}:${riyadhDay(r.issued_at)}` : "";
+  };
+  priced.forEach((r, i) => {
+    const keys = [...docsOf(r), bookingKey(r)].filter(Boolean);
+    for (const d of keys) {
+      const o = owner.get(d);
+      if (o === void 0) owner.set(d, i);
+      else parent[find(i)] = find(o);
+    }
+  });
+  const groups = /* @__PURE__ */ new Map();
+  priced.forEach((r, i) => {
+    const g = find(i);
+    groups.set(g, [...groups.get(g) ?? [], r]);
+  });
+  const bySerial = /* @__PURE__ */ new Map();
+  for (const t of ledger) {
+    if ((t.status || "").toUpperCase() === "FUND" || (t.amount || 0) < 0) continue;
+    const k = ticketMatchKey(t.ticketNo || "");
+    if (k) bySerial.set(k, [...bySerial.get(k) ?? [], t]);
+    const p = longRef(t.pnr);
+    if (p && p !== k) bySerial.set(p, [...bySerial.get(p) ?? [], t]);
+  }
+  const out = [];
+  for (const g of groups.values()) {
+    const first2 = g[0];
+    const currencies = [...new Set(g.map((r) => (r.currency || "").toUpperCase()))];
+    const currency = currencies[0] || "";
+    const docs = [...new Set(g.flatMap(docsOf))].filter((d) => !gone.has(d));
+    if (!docs.length && g.some((r) => docsOf(r).length)) continue;
+    let ours = docs.flatMap((d) => bySerial.get(d) ?? []);
+    if (!docs.length) {
+      const v = pnrVendorOfRow(first2);
+      const pnrs = (first2.pnr || "").toUpperCase().split(/[|,/\s]+/).filter(Boolean);
+      if (v) ours = [...bySerial.values()].flat().filter((t) => pnrVendorOfTicket(t.source) === v && pnrs.some((p) => (t.pnr || t.ticketNo || "").toUpperCase() === p) && nearDay2(riyadhDay(first2.issued_at), t.date || ""));
+    }
+    ours = [...new Map(ours.map((t) => [t.id, t])).values()];
+    let quoted = r2(g.reduce((n, r) => n + (r.net_cost ?? 0), 0));
+    const base = {
+      key: g.map((r) => r.record_id).join("+"),
+      req: [...new Set(g.map((r) => r.req_num).filter(Boolean))].join(", "),
+      member: (first2.team_member || "").trim() || "(no name)",
+      issued: riyadhDay(first2.issued_at),
+      cell: g.map((r) => (r.ticket_cell || "").replace(/\s+/g, " ").trim()).join(" + ").slice(0, 80),
+      pnr: first2.pnr || "",
+      docs: docs.length ? docs : ours.map((t) => t.ticketNo),
+      quoted,
+      currency
+    };
+    const parts = ours.map((t) => ourPart(t, currency));
+    const cutting = only.size > 0 && g.some((r) => !mineRow(r)) && g.some(mineRow);
+    const rowsHere = cutting ? g.filter(mineRow) : g;
+    const early = cutting ? {
+      ...base,
+      key: rowsHere.map((r) => r.record_id).join("+"),
+      req: [...new Set(rowsHere.map((r) => r.req_num))].join(", "),
+      quoted: r2(rowsHere.reduce((n, r) => n + (r.net_cost ?? 0), 0)),
+      split: [...new Set(g.filter((r) => !mineRow(r)).map((r) => r.req_num).filter(Boolean))]
+    } : base;
+    if (currencies.length > 1) {
+      const byCurrency = {};
+      for (const r of rowsHere) {
+        const k = (r.currency || "").toUpperCase();
+        byCurrency[k] = r2((byCurrency[k] ?? 0) + (r.net_cost ?? 0));
+      }
+      out.push({ ...early, cost: null, profit: null, state: "TWO_CURRENCIES", converted: false, mixedSheet: true, byCurrency });
+      continue;
+    }
+    if (!ours.length) {
+      out.push({ ...early, cost: null, profit: null, state: "NOT_IN_BOOKS", converted: false });
+      continue;
+    }
+    if (ours.some(awaitsSupplier)) {
+      out.push({ ...early, cost: null, profit: null, state: "AWAITING_SUPPLIER", converted: false, ours: parts });
+      continue;
+    }
+    let converted = false, cost = 0, comm = 0, ok = true;
+    const inQuoted = (t, v) => {
+      const cur = (t.currency || currency).toUpperCase();
+      return cur === currency ? v : toCurrency(v, cur, currency);
+    };
+    for (const t of ours) {
+      const v = inQuoted(t, t.amount || 0);
+      if (v === null) {
+        ok = false;
+        break;
+      }
+      cost += v;
+      comm += inQuoted(t, t.commission || 0) ?? 0;
+      if ((t.currency || currency).toUpperCase() !== currency) converted = true;
+    }
+    if (!ok) {
+      out.push({ ...early, cost: null, profit: null, state: "TWO_CURRENCIES", converted: false, ours: parts });
+      continue;
+    }
+    let perTicket = false;
+    if (g.length === 1 && docs.length > 1) {
+      const each = r2(quoted * docs.length);
+      if (Math.abs(each - cost) < Math.abs(quoted - cost)) {
+        quoted = each;
+        perTicket = true;
+      }
+    }
+    const rowQ = /* @__PURE__ */ new Map();
+    if (g.length > 1) {
+      let q = 0;
+      for (const r of g) {
+        const own = [...new Set(r.serials.map(ticketMatchKey).filter((k) => k && !isBookingRef(k) && !gone.has(k)))];
+        const v = r.net_cost ?? 0;
+        if (own.length > 1) {
+          const mine = ours.filter((t) => own.includes(ticketMatchKey(t.ticketNo || "")));
+          const c = mine.reduce((n, t) => n + (inQuoted(t, t.amount || 0) ?? 0), 0);
+          if (mine.length && Math.abs(v * own.length - c) < Math.abs(v - c)) {
+            q += v * own.length;
+            rowQ.set(r, v * own.length);
+            perTicket = true;
+            continue;
+          }
+        }
+        q += v;
+        rowQ.set(r, v);
+      }
+      quoted = r2(q);
+    }
+    if (only.size && g.some((r) => !mineRow(r)) && g.some(mineRow)) {
+      const part = r2(g.filter(mineRow).reduce((n, r) => n + (rowQ.get(r) ?? r.net_cost ?? 0), 0));
+      const here = ours.filter((t) => reqTokensOf(withoutAvMark(t.reqNum || "")).some((x) => only.has(x)));
+      let c2 = 0, m2 = 0;
+      if (here.length) for (const t of here) {
+        c2 += inQuoted(t, t.amount || 0) ?? 0;
+        m2 += inQuoted(t, t.commission || 0) ?? 0;
+      }
+      else {
+        const share = quoted ? part / quoted : 0;
+        c2 = cost * share;
+        m2 = comm * share;
+      }
+      const split = [...new Set(g.filter((r) => !mineRow(r)).map((r) => r.req_num).filter(Boolean))];
+      out.push({
+        ...base,
+        req: [...new Set(g.filter(mineRow).map((r) => r.req_num))].join(", "),
+        key: g.filter(mineRow).map((r) => r.record_id).join("+"),
+        quoted: part,
+        cost: r2(c2),
+        commission: r2(m2),
+        profit: r2(part - c2),
+        state: "COUNTED",
+        converted,
+        perTicket,
+        ours: (here.length ? here : ours).map((t) => ourPart(t, currency)),
+        split
+      });
+      continue;
+    }
+    out.push({ ...base, quoted, cost: r2(cost), commission: r2(comm), profit: r2(quoted - cost), state: "COUNTED", converted, perTicket, ours: parts });
+  }
+  return out.sort((a, b) => b.issued.localeCompare(a.issued) || a.req.localeCompare(b.req));
+}
+
+// src/core/helpers/priceReview.ts
+var PRICE_TOLERANCE = 1;
+var sameFigure = (theirs, ...ours) => ours.some((v) => Math.abs(theirs - v) <= Math.max(0.5, Math.abs(v) * 5e-3));
+var oneCurrency = (ps) => {
+  const c = [...new Set(ps.map((p) => p.currency))];
+  return c.length === 1 ? c[0] : "";
+};
+var HOME = /* @__PURE__ */ new Set(["SAR", "AED"]);
+function rateInto(ps, from, into) {
+  const booked = ps.length > 0 && ps.every((p) => p.origCurrency === from && (p.origAmount ?? 0) !== 0);
+  if (booked) {
+    const orig = ps.reduce((n, p) => n + Math.abs(p.origAmount), 0), amt = ps.reduce((n, p) => n + Math.abs(p.amount), 0);
+    if (orig > 0) return { rate: amt / orig, ownRate: true };
+  }
+  const peg = toCurrency(1, from, into);
+  return peg === null ? null : { rate: peg, ownRate: false };
+}
+var r22 = (n) => Math.round(n * 100) / 100;
+function classify(toOps, net, commission) {
+  const profit = toOps - net, markup = toOps - (net + commission);
+  if (profit < -PRICE_TOLERANCE) return "BELOW_NET";
+  if (profit <= PRICE_TOLERANCE) return "EXACTLY_NET";
+  if (markup > PRICE_TOLERANCE) return "MARKUP";
+  if (markup >= -PRICE_TOLERANCE) return "COMMISSION_ONLY";
+  return "PART_COMMISSION";
+}
+var NOT_COMPARED_WHY = {
+  NOT_IN_BOOKS: "Not in our books yet",
+  AWAITING_SUPPLIER: "Waiting for the supplier's report: our figure is still theirs",
+  TWO_CURRENCIES: "Priced in currencies that cannot be compared"
+};
+function priceReview(rows, ledger, opts = {}) {
+  const from = opts.wholeFile ? opts.from || "" : !opts.from || opts.from < PROFIT_FROM ? PROFIT_FROM : opts.from, to = opts.to || "";
+  const voided = [...opts.voided ?? []];
+  const gone = new Set(voided.map(ticketMatchKey).filter(Boolean));
+  const byDoc = /* @__PURE__ */ new Map();
+  for (const t of ledger) {
+    if ((t.status || "").toUpperCase() === "FUND") continue;
+    const k = ticketMatchKey(t.ticketNo || "");
+    if (k) byDoc.set(k, [...byDoc.get(k) ?? [], t]);
+    const p = longRef(t.pnr);
+    if (p && p !== k) byDoc.set(p, [...byDoc.get(p) ?? [], t]);
+  }
+  const want = new Set((opts.requests ?? []).flatMap(reqTokensOf));
+  const inScope = (theirReq, docs) => !want.size || reqTokensOf(theirReq).some((r) => want.has(r)) || !opts.wholeFile && docs.some((d) => (byDoc.get(ticketMatchKey(d)) ?? []).some((t) => reqTokensOf(t.reqNum || "").some((r) => want.has(r))));
+  const out = [];
+  for (const l of aviationProfit(rows, ledger, from, to, voided, { refunded: true, ...opts.wholeFile && opts.requests?.length ? { only: opts.requests } : {} })) {
+    if (!inScope(l.req, l.docs)) continue;
+    const base = {
+      key: `PRICE|${l.key}`,
+      kind: "SALE",
+      req: l.req,
+      member: l.member,
+      issued: l.issued,
+      docs: l.docs,
+      currency: l.currency,
+      toOps: l.quoted,
+      converted: l.converted,
+      ours: l.ours,
+      ...l.perTicket ? { perTicket: true } : {},
+      ...l.split ? { split: l.split } : {}
+    };
+    const oc = l.ours?.length && (l.state === "COUNTED" || l.state === "TWO_CURRENCIES" && !l.mixedSheet) ? oneCurrency(l.ours) : "";
+    if (oc && oc !== l.currency) {
+      const cost = r22(l.ours.reduce((n, p) => n + p.amount, 0)), comm = r22(l.ours.reduce((n, p) => n + p.commission, 0));
+      if (sameFigure(l.quoted, cost, cost + comm)) {
+        const price2 = r22(cost + comm);
+        out.push({
+          ...base,
+          currency: oc,
+          converted: false,
+          writtenAs: l.currency,
+          early: l.issued < PROFIT_FROM,
+          price: price2,
+          commission: comm,
+          net: cost,
+          markup: r22(l.quoted - price2),
+          profit: r22(l.quoted - cost),
+          result: "CURRENCY_WRONG",
+          asOurs: classify(l.quoted, cost, comm),
+          fingerprint: `${l.quoted}|${cost}|${comm}|${l.currency}`
+        });
+        continue;
+      }
+    }
+    if (oc && HOME.has(oc) && !HOME.has(l.currency)) {
+      const fx = rateInto(l.ours, l.currency, oc);
+      if (fx) {
+        const cost = r22(l.ours.reduce((n, p) => n + p.amount, 0)), comm = r22(l.ours.reduce((n, p) => n + p.commission, 0));
+        const toOps = r22(l.quoted * fx.rate), price2 = r22(cost + comm);
+        out.push({
+          ...base,
+          currency: oc,
+          toOps,
+          converted: false,
+          early: l.issued < PROFIT_FROM,
+          theirs: { currency: l.currency, amount: l.quoted, rate: fx.rate, ownRate: fx.ownRate },
+          price: price2,
+          commission: comm,
+          net: cost,
+          markup: r22(toOps - price2),
+          profit: r22(toOps - cost),
+          result: classify(toOps, cost, comm),
+          fingerprint: `${l.quoted}|${l.currency}|${cost}|${comm}`
+        });
+        continue;
+      }
+    }
+    if (l.byCurrency) {
+      for (const [cur, v] of Object.entries(l.byCurrency)) out.push({
+        ...base,
+        key: `${base.key}|${cur}`,
+        currency: cur,
+        toOps: v,
+        price: null,
+        commission: null,
+        net: null,
+        markup: null,
+        profit: null,
+        result: "NOT_COMPARED",
+        why: NOT_COMPARED_WHY[l.state] ?? l.state,
+        code: "TWO_CURRENCIES",
+        fingerprint: `${v}`
+      });
+      continue;
+    }
+    if (l.state !== "COUNTED" || l.cost === null) {
+      out.push({
+        ...base,
+        price: null,
+        commission: null,
+        net: null,
+        markup: null,
+        profit: null,
+        result: "NOT_COMPARED",
+        why: NOT_COMPARED_WHY[l.state] ?? l.state,
+        code: l.state,
+        fingerprint: `${l.quoted}`
+      });
+      continue;
+    }
+    const commission = l.commission ?? 0, price = r22(l.cost + commission);
+    out.push({
+      ...base,
+      early: l.issued < PROFIT_FROM,
+      price,
+      commission,
+      net: l.cost,
+      markup: r22(l.quoted - price),
+      profit: r22(l.quoted - l.cost),
+      result: classify(l.quoted, l.cost, commission),
+      fingerprint: `${l.quoted}|${l.cost}|${commission}`
+    });
+  }
+  const refunds = /* @__PURE__ */ new Map();
+  for (const r of rows) {
+    if (!/cancel|refund/i.test(r.status || "") && !r.refund_amount) continue;
+    const d = riyadhDay(r.issued_at);
+    if (d < from || to && d > to) continue;
+    const docs = [...new Set(r.serials.map(ticketMatchKey).filter((k2) => k2 && (!isBookingRef(k2) || byDoc.has(k2)) && !gone.has(k2)))].sort();
+    if (!docs.length) continue;
+    const k = docs.join("/");
+    refunds.set(k, [...refunds.get(k) ?? [], r]);
+  }
+  for (const [k, all] of refunds) {
+    const g = opts.wholeFile && want.size ? all.filter((r) => reqTokensOf(r.req_num).some((x) => want.has(x))) : all;
+    if (!g.length) continue;
+    const first2 = g[0], docs = k.split("/");
+    if (!inScope(first2.req_num, docs)) continue;
+    const currency = (first2.currency || "").toUpperCase();
+    let given = g.some((r) => r.refund_amount != null) ? r22(g.reduce((n, r) => n + (r.refund_amount ?? 0), 0)) : null;
+    const ours = [...new Map(docs.flatMap((d) => byDoc.get(d) ?? []).map((t) => [t.id, t])).values()].filter((t) => (t.amount || 0) < 0 && !isHiddenProfit(t));
+    const parts = ours.map((t) => ourPart(t, currency));
+    let back = 0, recalled = 0, converted = false, ok = true;
+    for (const t of ours) {
+      const cur = (t.currency || currency).toUpperCase();
+      const v = cur === currency ? Math.abs(t.amount) : toCurrency(Math.abs(t.amount), cur, currency);
+      if (v === null) {
+        ok = false;
+        break;
+      }
+      recalled += Math.abs((cur === currency ? t.commission : toCurrency(t.commission || 0, cur, currency)) || 0);
+      back += v;
+      if (cur !== currency) converted = true;
+    }
+    if (given === null && ok && ours.length && !converted) {
+      const nc = r22(g.reduce((n, r) => n + (Number(r.net_cost) || 0), 0));
+      const sold = docs.flatMap((d) => byDoc.get(d) ?? []).filter((t) => (t.amount || 0) >= 0).reduce((n, t) => n + (t.amount || 0), 0);
+      const near = (a, b) => Math.abs(a - b) <= Math.max(0.5, Math.abs(b) * 5e-3);
+      if (nc > 0 && near(nc, r22(back)) && !near(nc, sold)) given = nc;
+    }
+    const base = {
+      key: `REFUND|${g.map((r) => r.record_id).join("+")}`,
+      kind: "REFUND",
+      req: first2.req_num,
+      early: riyadhDay(first2.issued_at) < PROFIT_FROM,
+      member: (first2.team_member || "").trim() || "(no name)",
+      issued: riyadhDay(first2.issued_at),
+      docs,
+      currency,
+      toOps: given ?? 0,
+      price: null,
+      commission: null,
+      converted,
+      ours: parts
+    };
+    const oc = given !== null && parts.length ? oneCurrency(parts) : "";
+    if (oc && oc !== currency) {
+      const b = r22(parts.reduce((n, p) => n + Math.abs(p.amount), 0)), rc = r22(parts.reduce((n, p) => n + Math.abs(p.commission), 0));
+      if (sameFigure(given, b, b + rc)) {
+        const g2 = r22(b + rc), t2 = r22(g2 - given);
+        out.push({
+          ...base,
+          currency: oc,
+          converted: false,
+          writtenAs: currency,
+          price: g2,
+          commission: r22(-rc) || 0,
+          net: b,
+          markup: t2,
+          profit: r22(b - given),
+          result: "CURRENCY_WRONG",
+          asOurs: t2 < -PRICE_TOLERANCE ? "REFUND_ABOVE" : t2 > PRICE_TOLERANCE ? "REFUND_KEPT" : "REFUND_SAME",
+          fingerprint: `${given}|${b}|${rc}|${currency}`
+        });
+        continue;
+      }
+    }
+    if (oc && HOME.has(oc) && !HOME.has(currency)) {
+      const fx = rateInto(parts, currency, oc);
+      if (fx) {
+        const b = r22(parts.reduce((n, p) => n + Math.abs(p.amount), 0)), rc = r22(parts.reduce((n, p) => n + Math.abs(p.commission), 0));
+        const g2 = r22(b + rc), mine = r22(given * fx.rate), t2 = r22(g2 - mine);
+        out.push({
+          ...base,
+          currency: oc,
+          toOps: mine,
+          converted: false,
+          theirs: { currency, amount: given, rate: fx.rate, ownRate: fx.ownRate },
+          price: g2,
+          commission: r22(-rc) || 0,
+          net: b,
+          markup: t2,
+          profit: r22(b - mine),
+          result: t2 < -PRICE_TOLERANCE ? "REFUND_ABOVE" : t2 > PRICE_TOLERANCE ? "REFUND_KEPT" : "REFUND_SAME",
+          fingerprint: `${given}|${currency}|${b}|${rc}`
+        });
+        continue;
+      }
+    }
+    const why = given === null ? "No Refund Amount on their sheet" : !ours.length ? "Refund not in our books yet" : !ok ? "Priced in currencies that cannot be compared" : "";
+    const code = given === null ? "NO_REFUND_AMOUNT" : !ours.length ? "REFUND_NOT_IN_OURS" : "TWO_CURRENCIES";
+    if (why) {
+      out.push({ ...base, net: null, markup: null, profit: null, result: "NOT_COMPARED", why, code, fingerprint: `${given}` });
+      continue;
+    }
+    const gross = r22(back + recalled), team = r22(gross - given);
+    out.push({
+      ...base,
+      price: gross,
+      commission: r22(-recalled) || 0,
+      net: r22(back),
+      markup: team,
+      profit: r22(back - given),
+      result: team < -PRICE_TOLERANCE ? "REFUND_ABOVE" : team > PRICE_TOLERANCE ? "REFUND_KEPT" : "REFUND_SAME",
+      fingerprint: `${given}|${r22(back)}|${r22(recalled)}`
+    });
+  }
+  for (const t of ledger) {
+    if (!isHiddenProfit(t) || ticketMatchKey(t.ticketNo || "") && gone.has(ticketMatchKey(t.ticketNo || ""))) continue;
+    const day = (t.date || "").slice(0, 10);
+    if (opts.from && day < opts.from || opts.to && day > opts.to) continue;
+    const req = withoutAvMark(t.reqNum);
+    if (want.size && !reqTokensOf(req).some((r) => want.has(r))) continue;
+    const back = r22(Math.abs(t.amount || 0)), recalled = r22(Math.abs(Number(t.commission) || 0));
+    out.push({
+      key: `AV|${t.id}`,
+      kind: "REFUND",
+      req,
+      member: "Marked AV",
+      issued: day,
+      docs: [t.ticketNo || t.pnr || ""],
+      currency: (t.currency || "").toUpperCase(),
+      toOps: 0,
+      price: r22(back + recalled),
+      commission: r22(-recalled) || 0,
+      net: back,
+      markup: r22(back + recalled),
+      profit: back,
+      result: "AV_PROFIT",
+      converted: false,
+      ours: [ourPart(t)],
+      fingerprint: `${back}|${recalled}`
+    });
+  }
+  const taken = new Set(out.flatMap((l) => l.key.replace(/^(PRICE|REFUND|AV)\|/, "").replace(/\|[A-Z]{3}$/, "").split("+")));
+  const keysOf = (r) => {
+    const d = [...r.serials, ...String(r.emd || "").split(/[^0-9A-Z]+/i)].map((x) => ticketMatchKey(x || "")).filter((k) => k && !isBookingRef(k));
+    return d.length ? d : (r.pnr || "").toUpperCase().split(/[|,/\s]+/).filter(Boolean).map((p) => `PNR:${p}`);
+  };
+  const charged = new Set(rows.filter((r) => /^(issued|reissue)$/i.test((r.status || "").trim()) && (r.net_cost ?? 0) > 0).flatMap(keysOf));
+  for (const r of rows) {
+    if (taken.has(r.record_id) || /hold/i.test(r.status || "") || /void/i.test(r.status || "") && !r.refund_amount) continue;
+    const restated = /cancel|refund|void/i.test(r.status || "") && (keysOf(r).some((k) => charged.has(k)) || /void/i.test(r.status || ""));
+    const v = r22((restated ? 0 : r.net_cost ?? 0) - (r.refund_amount ?? 0));
+    if (Math.abs(v) < 5e-3) continue;
+    const day = riyadhDay(r.issued_at);
+    if (day < from || to && day > to || want.size && !reqTokensOf(r.req_num).some((x) => want.has(x))) continue;
+    const all = [...new Set([...r.serials, ...String(r.emd || "").split(/[^0-9A-Z]+/i)].map((x) => ticketMatchKey(x || "")).filter(Boolean))];
+    const docs = all.filter((k) => !isBookingRef(k) || byDoc.has(k));
+    const why = docs.length && docs.every((d) => gone.has(d)) ? v > 0 ? "Voided in ours (Voids register); their sheet still charges operations for it" : "Voided in ours (Voids register); their sheet gives operations this back" : !docs.length ? "No ticket number on their row (booking reference only): nothing to match it on" : "On their sheet; not matched to a ticket of ours";
+    const code = docs.length && docs.every((d) => gone.has(d)) ? v > 0 ? "VOID_CHARGED" : "VOID_GIVEN_BACK" : !docs.length ? "NO_TICKET_NUMBER" : "NOT_MATCHED";
+    out.push({
+      key: `ROW|${r.record_id}`,
+      kind: v > 0 ? "SALE" : "REFUND",
+      req: r.req_num,
+      early: day < PROFIT_FROM,
+      member: (r.team_member || "").trim() || "(no name)",
+      issued: day,
+      docs: docs.length ? docs : [r.pnr || r.record_id],
+      currency: (r.currency || "").toUpperCase(),
+      toOps: Math.abs(v),
+      price: null,
+      commission: null,
+      net: null,
+      markup: null,
+      profit: null,
+      result: "NOT_COMPARED",
+      why,
+      code,
+      converted: false,
+      fingerprint: `${v}`
+    });
+  }
+  return out.sort((a, b) => a.req.localeCompare(b.req) || a.issued.localeCompare(b.issued) || a.kind.localeCompare(b.kind));
+}
+
+// src/core/helpers/priceByName.ts
+var TITLES = /* @__PURE__ */ new Set(["MR", "MRS", "MS", "MISS", "MSTR", "MASTER", "DR", "CHD", "INF", "ADT", "ENG", "SR", "JR"]);
+var NOT_A_NAME = /^(client name not found|not found|n\/?a|none|-+|tbc|tba)$/i;
+function wordsOf(name) {
+  return (name || "").toUpperCase().replace(/[^A-Z؀-ۿ ]+/g, " ").split(/\s+/).map((w) => w.length >= 5 ? w.replace(/(ADT|CHD|INF)$/, "") : w).filter((w) => w && !TITLES.has(w));
+}
+function namesIn(cell2) {
+  if (NOT_A_NAME.test((cell2 || "").trim())) return [];
+  return (cell2 || "").split(/\s*(?:[,;\n]|\s&\s|\sand\s)\s*/i).map((s) => s.trim()).filter((s) => wordsOf(s).length && !NOT_A_NAME.test(s));
+}
+function personWords(name) {
+  const m = /^\s*([^/]+)\/(.+)$/.exec(name || "");
+  const w = wordsOf(m ? `${m[2]} ${m[1]}` : name);
+  const out = [];
+  for (let i = 0; i < w.length; i++) out.push(/^(AL|EL)$/.test(w[i]) && w[i + 1] ? w[i] + w[++i] : w[i]);
+  return out;
+}
+var plainWord = (w) => w.replace(/^(AL|EL)(?=\w{3})/, "").replace(/(.)\1+/g, "$1");
+var consonants = (w) => w[0] + w.slice(1).replace(/[AEIOUYW]/g, "");
+function distance(a, b) {
+  const d = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = d[0];
+    d[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const cur = d[j];
+      d[j] = Math.min(d[j] + 1, d[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = cur;
+    }
+  }
+  return d[b.length];
+}
+function sameWord(a, b, first2, last = false) {
+  if (a === b) return true;
+  const pa = plainWord(a), pb = plainWord(b);
+  if (pa === pb) return true;
+  const [s, l] = pa.length <= pb.length ? [pa, pb] : [pb, pa];
+  if (s.length === 1) return !first2 && !last && l.startsWith(s);
+  const [rs, rl] = a.length <= b.length ? [a, b] : [b, a];
+  if (rs.length >= (first2 ? 5 : last ? 3 : 2) && rl.startsWith(rs)) return true;
+  if (s.length < (first2 ? 5 : 4) && !(!first2 && rs.length >= 5)) return false;
+  const d = distance(s, l);
+  if (consonants(s) === consonants(l) && d <= (s.length >= 7 ? 2 : 1)) return true;
+  if (first2) return false;
+  const raw = distance(rs, rl);
+  return s.length >= 5 && d <= 1 || rs.length >= 5 && raw <= 1 || s.length >= 9 && d <= 2;
+}
+function samePerson(a, b) {
+  if (!a.length || !b.length) return null;
+  const [s, l] = a.length <= b.length ? [a, b] : [b, a];
+  const used = new Array(l.length).fill(false);
+  const take = (w, isFirst, at, isLast = false) => {
+    for (let i = at ?? 0; i < (at === void 0 ? l.length : at + 1); i++) {
+      if (used[i]) continue;
+      for (let n = 1; n <= 3 && i + n <= l.length; n++) {
+        if (used.slice(i, i + n).some(Boolean)) break;
+        const run = l.slice(i, i + n).join("");
+        if (n === 1 ? sameWord(w, run, isFirst, isLast || i === l.length - 1) : w === run) {
+          for (let k = i; k < i + n; k++) used[k] = true;
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+  if (s.length === l.length && s.every((w, i) => take(w, i === 0, void 0, i === s.length - 1))) return "same";
+  used.fill(false);
+  if (!take(s[0], true, 0)) return null;
+  if (s.length === 1) return s.length === l.length ? "same" : "part";
+  const lastWord = s[s.length - 1];
+  const ends = [l.length - 1, l.length - 2, l.length - 3].filter((i) => i > 0 && !used.slice(i).some(Boolean));
+  const end = ends.find((i) => i === l.length - 1 ? sameWord(lastWord, l[i], false, true) : l.slice(i).join("") === lastWord);
+  if (end === void 0) return null;
+  for (let k = end; k < l.length; k++) used[k] = true;
+  if (s.slice(1, -1).every((w) => take(w, false))) return s.length === l.length ? "same" : "part";
+  return null;
+}
+
+// src/core/helpers/sameTicketChecks.ts
+var COMMON = /^(BIN|BINT|IBN|ABU|ABD|ABDEL|ABDUL|MOHAM+[AE]D|MUHAM+[AE]D|MOHD|AHMED|AHMAD|VAN|DER|DELA|DOS|SANTOS)$/;
+var latin = (ws) => ws.some((w) => /[A-Z]/.test(w));
+function nameAgrees(a, b) {
+  if (samePerson(a, b)) return true;
+  const start = (x, y) => Math.min(x.length, y.length) >= 4 && (x.startsWith(y) || y.startsWith(x));
+  if (a.some((x, i) => x.length > 2 && !COMMON.test(x) && b.some((y, j) => (i > 0 || j > 0 || x.length >= 10) && !COMMON.test(y) && (x === y || start(x, y))))) return true;
+  return b.join("").length > 2 && b.every((y) => a.some((x) => x.startsWith(y)));
+}
+function strangerOn(cell2, ours, mates) {
+  const theirs = namesIn(cell2 || "").map(personWords).filter((w) => latin(w) && w.join("").length > 2);
+  const known = [...ours, ...mates].map(personWords).filter(latin);
+  if (!theirs.length || !ours.map(personWords).some(latin)) return "";
+  return theirs.some((t) => known.some((k) => nameAgrees(t, k))) ? "" : (cell2 || "").replace(/\s+/g, " ").trim();
+}
+function twiceInOurs(rows) {
+  const by = /* @__PURE__ */ new Map();
+  for (const t of rows) {
+    if (!t.amount) continue;
+    const k = `${t.amount.toFixed(2)}|${(t.currency || "").toUpperCase()}`;
+    by.set(k, [...by.get(k) ?? [], t]);
+  }
+  return [...by.values()].find((g) => g.length > 1) ?? [];
+}
+function movementGap(rows, ours, convert, floor, marked) {
+  const priced = rows.filter((r) => (r.status === "ISSUED" || r.status === "UNKNOWN") && (r.cost ?? 0) > 0);
+  const sold = ours.filter((t) => (t.amount || 0) > 0);
+  if (!priced.length || !sold.length || priced.length === 1 && sold.length === 1) return null;
+  if (priced.length === sold.length && priced.every(marked)) return null;
+  const currency = (sold[0].currency || "").toUpperCase();
+  if (sold.some((t) => (t.currency || "").toUpperCase() !== currency)) return null;
+  const same = priced.every((r) => (r.currency || "").toUpperCase() === currency);
+  const each = priced.map((r) => r.currency.toUpperCase() === currency ? r.cost : convert(r.cost, r.currency.toUpperCase(), currency));
+  if (each.some((v) => v == null)) return null;
+  const theirs = each, mine = sold.map((t) => t.amount || 0);
+  const total = mine.reduce((n, v) => n + v, 0);
+  const gap = Math.round((theirs.reduce((n, v) => n + v, 0) - total) * 100) / 100;
+  if (Math.abs(gap) < (same ? floor : Math.max(floor, total * 0.03))) return null;
+  if (priced.length < sold.length && gap > 0 && priced.every(marked)) return null;
+  const near = priced.map((r, i) => ({ r, d: Math.abs(theirs[i] - gap) })).sort((a, b) => a.d - b.d)[0];
+  return { row: priced.length > sold.length ? near.r : priced[0], theirs, ours: mine, gap, currency };
+}
+function pricedTwice(rows, ours, convert, floor, elsewhere) {
+  const all = rows.filter((r) => r.status === "ISSUED" && (r.cost ?? 0) > 0 && (r.cellTickets ?? 1) <= 1);
+  const sold = ours.filter((t) => (t.amount || 0) > 0);
+  if (all.length < 2 || !sold.length) return null;
+  const currency = (sold[0].currency || "").toUpperCase();
+  const value = (r) => {
+    const c = (r.currency || "").toUpperCase();
+    return c === currency ? r.cost : convert(r.cost, c, currency);
+  };
+  const net = sold.reduce((n, t) => n + (t.amount || 0), 0), fare = sold.reduce((n, t) => n + (t.totalDoc || t.amount || 0), 0);
+  const off = (v) => Math.min(Math.abs(v - net), Math.abs(v - fare));
+  const read = all.map((r) => ({ r, v: value(r) }));
+  if (read.every((x) => x.v != null) && off(read.reduce((n, x) => n + x.v, 0)) < Math.max(floor, net * 0.03)) return null;
+  const ourRow = read.filter((x) => x.v != null).sort((a, b) => off(a.v) - off(b.v))[0]?.r ?? all[0];
+  const extra = read.filter((x) => x.r !== ourRow && !elsewhere(x.r, x.v ?? 0, currency)).map((x) => x.r);
+  const near = (x, y) => x.cost === y.cost || value(x) != null && value(y) != null && Math.abs(value(x) - value(y)) <= value(y) * 0.03;
+  const again = extra.every((x) => all.some((y) => y !== x && near(x, y)));
+  return extra.length ? { all, extra, again, held: net, currency } : null;
+}
 
 // src/core/helpers/teamSheetCompare.ts
 function whoActs(f) {
@@ -758,6 +1533,8 @@ var VERDICT_LABEL = {
   REFUND_NOT_ON_SHEET: "Refunded, their sheet does not say so",
   REFUND_DIFFERS: "Refund differs",
   PRICE_DIFFERS: "Price differs",
+  NAME_DIFFERS: "Another passenger on their sheet",
+  OURS_LOOKS_WRONG: "Our own books look wrong on it",
   TWICE_ON_THEIR_SHEET: "Their sheet refunds it twice",
   REFUND_OTHER_NUMBER: "Their refund row names another ticket of the booking",
   NO_TICKET_NUMBER: "Issued with no ticket number",
@@ -777,6 +1554,10 @@ var VERDICT_RANK = {
   // Both hold the ticket, in the same currency, at different prices. What
   // a file is closed on, so worth seeing before anything cosmetic.
   PRICE_DIFFERS: 5.1,
+  // Entered twice, or refunded above what it cost: a total nobody can trust.
+  OURS_LOOKS_WRONG: 2.8,
+  // The number agrees and the person does not: one of the two is another ticket's.
+  NAME_DIFFERS: 5.15,
   // Their own record disagrees with itself, so nothing can be compared
   // against it until they settle on one figure.
   TWICE_ON_THEIR_SHEET: 5.2,
@@ -863,6 +1644,7 @@ var pnrKey = (s) => (s || "").toUpperCase().replace(/[^A-Z0-9]/g, "");
 var countsAgree = (d) => !d.missingOnTheirs.length && !d.missingInOurs.length && (d.noted ?? []).every((n) => n.includes(" - explained: ")) && (d.ours === d.theirs || (d.noted ?? []).length > 0);
 var REFUND_FLOOR = 50;
 var PRICE_FLOOR = 15;
+var SAME_NUMBER = 0.01;
 var PEG = { USD: 1, AED: 3.6725, SAR: 3.75 };
 var convertPeg = (v, from, to) => PEG[from] && PEG[to] ? Math.round(v / PEG[from] * PEG[to] * 100) / 100 : null;
 var LCC_BY_PNR_FROM = "2026-11-01";
@@ -882,7 +1664,7 @@ function reqDiffHint(ours, theirs) {
     return "One digit apart - most likely a typo on one of the two sides.";
   return "";
 }
-var pnrParts = (pnr) => String(pnr || "").toUpperCase().split(/[|/,;\s]+/).map((x) => x.trim()).filter(Boolean);
+var pnrParts2 = (pnr) => String(pnr || "").toUpperCase().split(/[|/,;\s]+/).map((x) => x.trim()).filter(Boolean);
 var CONJUNCT_COVERS = 0.85;
 var COUPON_SHARE = 0.7;
 function emdNamed(r) {
@@ -1001,7 +1783,7 @@ function compareTeamSheet(sheet, ledger, declaredRaw = [], periodRaw = {}, opts 
     if (!isReference2(ref) || ourBySerial.has(ref) || !rs.every((r) => r.status === "REFUNDED")) continue;
     const amount = Math.abs(rs.find((r) => r.refund != null)?.refund ?? rs.find((r) => r.cost != null)?.cost ?? 0);
     if (!amount) continue;
-    const hits = [...new Set(ledger.filter((t) => isTicket(t) && isRefund(t) && pnrParts(t.pnr).includes(ref) && Math.abs(Math.abs(t.amount || 0) - amount) < 1).map((t) => ticketMatchKey(t.relatedTicket || "") || ticketMatchKey(t.ticketNo || "")).filter((k) => theirSerials.has(k)))];
+    const hits = [...new Set(ledger.filter((t) => isTicket(t) && isRefund(t) && pnrParts2(t.pnr).includes(ref) && Math.abs(Math.abs(t.amount || 0) - amount) < 1).map((t) => ticketMatchKey(t.relatedTicket || "") || ticketMatchKey(t.ticketNo || "")).filter((k) => theirSerials.has(k)))];
     if (hits.length === 1) {
       pnrRefund.set(ref, hits[0]);
       refundedByPnr.add(hits[0]);
@@ -1018,22 +1800,22 @@ function compareTeamSheet(sheet, ledger, declaredRaw = [], periodRaw = {}, opts 
     refundsFor.get(rel).push(t);
   }
   const alsoOnPnrs = (r, already) => {
-    const parts = pnrParts(r.pnr);
+    const parts = pnrParts2(r.pnr);
     if (parts.length < 2) return [];
     const many = (v) => String(v || "").split(/[,;/|]+/).map((x) => x.trim()).filter(Boolean).length > 1;
     if (!many(r.airline) && !many(r.portal)) return [];
     const day = r.issued;
     const have = new Set(already.map((t) => t.id));
-    const own = new Set(pnrParts(already[0]?.pnr));
+    const own = new Set(pnrParts2(already[0]?.pnr));
     const others = new Set(parts.filter((x) => !own.has(x)));
-    return ledger.filter((t) => isTicket(t) && (t.amount || 0) > 0 && !have.has(t.id) && pnrParts(t.pnr).some((x) => others.has(x)) && (!r.reqNum || reqParts(t.reqNum || "").some((k) => reqParts(r.reqNum).includes(k))) && (!day || String(t.date || "").slice(0, 10) === day) && !theirSerials.has(ticketMatchKey(t.ticketNo || "")));
+    return ledger.filter((t) => isTicket(t) && (t.amount || 0) > 0 && !have.has(t.id) && pnrParts2(t.pnr).some((x) => others.has(x)) && (!r.reqNum || reqParts(t.reqNum || "").some((k) => reqParts(r.reqNum).includes(k))) && (!day || String(t.date || "").slice(0, 10) === day) && !theirSerials.has(ticketMatchKey(t.ticketNo || "")));
   };
   const emdIndex = /* @__PURE__ */ new Map();
   for (const t of ledger) {
     if (!isTicket(t) || !/^EMD/i.test(t.status || "") || (t.amount || 0) <= 0) continue;
     if (theirSerials.has(ticketMatchKey(t.ticketNo || ""))) continue;
     const day = String(t.date || "").slice(0, 10);
-    for (const part of pnrParts(t.pnr)) {
+    for (const part of pnrParts2(t.pnr)) {
       const k = `${day}|${part}`;
       if (!emdIndex.has(k)) emdIndex.set(k, []);
       emdIndex.get(k).push(t);
@@ -1047,16 +1829,16 @@ function compareTeamSheet(sheet, ledger, declaredRaw = [], periodRaw = {}, opts 
     const flyadeal = rows.some((r) => /flyadeal|fly\s*dubai/i.test(r.airline || "") || /^\s*(f3|fz)\b|fly\s*dubai/i.test(r.portal || ""));
     let byBooking = null;
     if (!ours.length && flyadeal) {
-      const viaPnr = rows.flatMap((r) => pnrParts(r.pnr)).flatMap((p) => ourByPnr.get(pnrKey(p)) ?? []).filter((t, i, all) => /flyadeal|fly\s*dubai/i.test(t.source || "") && all.indexOf(t) === i);
+      const viaPnr = rows.flatMap((r) => pnrParts2(r.pnr)).flatMap((p) => ourByPnr.get(pnrKey(p)) ?? []).filter((t, i, all) => /flyadeal|fly\s*dubai/i.test(t.source || "") && all.indexOf(t) === i);
       if (viaPnr.length) {
         ours = viaPnr;
         for (const t of viaPnr) claimed.add(ticketMatchKey(t.ticketNo || ""));
-        byBooking = new Set(rows.flatMap((r) => pnrParts(r.pnr)).map(pnrKey));
+        byBooking = new Set(rows.flatMap((r) => pnrParts2(r.pnr)).map(pnrKey));
       }
     }
     const theirReq = (rows.find((r) => reqKey(r.reqNum))?.reqNum || "").trim();
     const ourReq = (ours.find((t) => reqKey(t.reqNum || ""))?.reqNum || "").trim();
-    const theySayRefunded = rows.some((r) => r.status === "REFUNDED") || !!byBooking && sheet.some((r) => r.status === "REFUNDED" && pnrParts(r.pnr).some((p) => byBooking.has(pnrKey(p))));
+    const theySayRefunded = rows.some((r) => r.status === "REFUNDED") || !!byBooking && sheet.some((r) => r.status === "REFUNDED" && pnrParts2(r.pnr).some((p) => byBooking.has(pnrKey(p))));
     const dates = rows.map((r) => r.issued).filter(Boolean).sort();
     const latest = dates[dates.length - 1] ?? "";
     const atLatest = latest ? rows.filter((r) => r.issued === latest) : rows;
@@ -1346,7 +2128,7 @@ function compareTeamSheet(sheet, ledger, declaredRaw = [], periodRaw = {}, opts 
           const adjusted = payable - issuedOurs.reduce((n, t) => n + (Number(t.adjustment) || 0), 0);
           const folded = /* @__PURE__ */ new Map();
           for (const day of new Set(issuedOurs.map((t) => String(t.date || "").slice(0, 10))))
-            for (const part of pnrParts(priced[0].pnr))
+            for (const part of pnrParts2(priced[0].pnr))
               for (const t of emdIndex.get(`${day}|${part}`) ?? []) folded.set(t.id, t);
           const emds = [...folded.values()].reduce((n, t) => n + asBought(t, t.amount || 0), 0);
           const gap = [payable, fare, adjusted, payable + emds].map((v) => theirs - v).sort((a, b) => Math.abs(a) - Math.abs(b))[0];
@@ -1366,7 +2148,7 @@ function compareTeamSheet(sheet, ledger, declaredRaw = [], periodRaw = {}, opts 
           if (inOurs2 != null) {
             const payable = issuedOurs.reduce((n, t) => n + Math.abs(t.amount || 0), 0);
             const fare = issuedOurs.reduce((n, t) => n + Math.abs(t.totalDoc || t.amount || 0), 0);
-            const sameNumber = [payable, fare].some((v) => Math.abs(theirs - v) <= Math.max(0.5, v * 5e-3));
+            const sameNumber = [payable, fare].some((v) => Math.abs(theirs - v) <= Math.max(0.5, v * SAME_NUMBER));
             const gap = [payable, fare].map((v) => inOurs2 - v).sort((a, b) => Math.abs(a) - Math.abs(b))[0];
             if (sameNumber || Math.abs(gap) >= Math.max(PRICE_FLOOR, payable * 0.03) && !priceReviewed(priced[0])) {
               findings.push({
@@ -1400,8 +2182,8 @@ function compareTeamSheet(sheet, ledger, declaredRaw = [], periodRaw = {}, opts 
     const held3 = /* @__PURE__ */ new Map();
     for (const t of ledger) {
       if (!isTicket(t) || (t.amount || 0) <= 0) continue;
-      const want = new Set(pnrParts(pnr));
-      if (!pnrParts(t.pnr).some((x) => want.has(x))) continue;
+      const want = new Set(pnrParts2(pnr));
+      if (!pnrParts2(t.pnr).some((x) => want.has(x))) continue;
       const k = ticketMatchKey(t.ticketNo || "");
       if (k && !theirSerials.has(k) && !held3.has(k)) held3.set(k, t);
     }
@@ -1448,8 +2230,8 @@ function compareTeamSheet(sheet, ledger, declaredRaw = [], periodRaw = {}, opts 
       continue;
     }
     if (r.pnr && lccByPnr(r) && (r.cost ?? 0) > 0 && r.status === "ISSUED" && (r.issued || "") >= LCC_BY_PNR_FROM) {
-      const want = new Set(pnrParts(r.pnr));
-      const oursOnPnr = ledger.some((t) => isTicket(t) && (pnrParts(t.pnr).some((x) => want.has(x)) || want.has((t.ticketNo || "").replace(/\s+/g, "").toUpperCase())));
+      const want = new Set(pnrParts2(r.pnr));
+      const oursOnPnr = ledger.some((t) => isTicket(t) && (pnrParts2(t.pnr).some((x) => want.has(x)) || want.has((t.ticketNo || "").replace(/\s+/g, "").toUpperCase())));
       if (!oursOnPnr) {
         findings.push({
           ...UNSOURCED,
@@ -1534,14 +2316,14 @@ function compareTeamSheet(sheet, ledger, declaredRaw = [], periodRaw = {}, opts 
     if (!ourExtra.has(k)) ourExtra.set(k, []);
     ourExtra.get(k).push(t);
   }
-  const theirPnrParts = new Set(sheet.flatMap((r) => pnrParts(r.pnr)));
+  const theirPnrParts = new Set(sheet.flatMap((r) => pnrParts2(r.pnr)));
   const whyMissing = (serial3, ours) => {
     const req = (ours[0].reqNum || "").trim();
     const other = chainOf(serial3, chains).documents.find((d) => d !== serial3 && theirSerials.has(d));
     const money1 = ours.filter((t) => (t.amount || 0) > 0).reduce((n, t) => n + (t.amount || 0), 0);
     if (other)
       return `In our books under ${req}: a document in the same exchange chain as ${other}, which their sheet carries - but not this one${money1 ? `, or the ${money2(money1)} it cost` : ""}.`;
-    const onTheirs = pnrParts(ours[0].pnr).some((x) => theirPnrParts.has(x));
+    const onTheirs = pnrParts2(ours[0].pnr).some((x) => theirPnrParts.has(x));
     if (onTheirs && /^EMD/i.test(ours[0].status || ""))
       return `In our books under ${req}: an EMD on ${ours[0].pnr}, a booking their sheet carries, but its number is not in their EMD Number column.`;
     if (onTheirs)
@@ -1564,6 +2346,100 @@ function compareTeamSheet(sheet, ledger, declaredRaw = [], periodRaw = {}, opts 
       theirReq: "",
       note: of ? `The residual of the reissue of ${of}, which their sheet carries: issued in exchange for it and paid back (${money2(ours.reduce((n, t) => n + (t.amount || 0), 0))}). Part of that reissue, not a refund of its own.` : whyMissing(serial3, ours)
     });
+  }
+  const namesOn = (ts) => ts.map((t) => t.passengerName || "").filter(Boolean);
+  const theyPrice = sheet.some((r) => (r.cost ?? 0) > 0);
+  for (const [serial3, rows] of theirBySerial) {
+    const live = rows.filter((r) => r.status !== "VOID" && r.status !== "ON_HOLD");
+    const ours = [...ourBySerial.get(serial3) ?? [], ...refundsFor.get(serial3) ?? []];
+    if (!live.length || !ours.length || voidedSet.has(serial3)) continue;
+    const at = (r) => ({
+      ...UNSOURCED,
+      serial: serial3,
+      airlineCode: r.airlineCode,
+      pnr: r.pnr,
+      sheet: r,
+      ours,
+      reqNum: (ours.find((t) => reqKey(t.reqNum || ""))?.reqNum || "").trim(),
+      theirReq: (r.reqNum || "").trim()
+    });
+    const mates = namesOn([
+      ...ours.flatMap((t) => pnrParts2(t.pnr)).flatMap((p) => ourByPnr.get(p) ?? []),
+      ...live.flatMap((r) => r.siblings).flatMap((s) => ourBySerial.get(s) ?? [])
+    ]);
+    const odd = live.map((r) => ({ r, name: strangerOn(r.name, namesOn(ours), mates) })).find((x) => x.name);
+    if (odd) {
+      const pnrs = [...new Set(ours.flatMap((t) => pnrParts2(t.pnr)))];
+      const otherPnr = pnrs.length && pnrParts2(odd.r.pnr).length && !pnrParts2(odd.r.pnr).some((p) => pnrs.includes(p));
+      const meant = otherPnr ? [...new Set(pnrParts2(odd.r.pnr).flatMap((p) => ourByPnr.get(p) ?? []).filter((t) => !strangerOn(odd.r.name, namesOn([t]), [])).map((t) => t.ticketNo))].filter(Boolean) : [];
+      findings.push({
+        ...at(odd.r),
+        verdict: "NAME_DIFFERS",
+        note: `Their row ${odd.r.rowNo} names ${odd.name}; we hold it for ${namesOn(ours)[0]}, and nobody by their name is on that booking.` + (otherPnr ? ` Their PNR is ${odd.r.pnr}, ours ${pnrs.join(", ")}: their row most likely carries another ticket's number` + (meant.length ? ` - it reads like ${meant.slice(0, 3).join(" or ")}.` : ".") : "")
+      });
+    }
+    const said = (v) => findings.some((f) => f.verdict === v && f.serial === serial3);
+    const saleRows = theyPrice || live.some((r) => r.cost === 0) ? live.filter((r) => r.status !== "REFUNDED") : [];
+    const cost = ours.filter((t) => (t.amount || 0) > 0).reduce((n, t) => n + (t.amount || 0), 0);
+    if (saleRows.length && live.every((r) => !r.cost) && !live.some((r) => r.couponOf) && cost > PRICE_FLOOR && !said("PRICE_DIFFERS"))
+      findings.push({
+        ...at(saleRows[0]),
+        verdict: "PRICE_DIFFERS",
+        note: `Their sheet has no price on it; we hold ${money2(cost)} ${ours[0].currency || ""}. What it was charged at is missing on their side.`
+      });
+    const got = -ours.filter(isRefund).reduce((n, t) => n + (t.amount || 0), 0);
+    const unsaid = live.filter((r) => r.status === "REFUNDED");
+    if (got > REFUND_FLOOR && unsaid.length && unsaid.every(priceReviewed) && live.every((r) => r.refund == null) && !unsaid.some((r) => r.cost != null && Math.abs(r.cost - got) <= Math.max(0.5, got * 5e-3)) && !said("REFUND_DIFFERS"))
+      findings.push({
+        ...at(unsaid[0]),
+        verdict: "REFUND_DIFFERS",
+        note: `Their refund row has no Refund Amount; our books hold ${money2(got)} ${ours[0].currency || ""} back. What operations gets back is missing on their side.`
+      });
+    if (isTicketNumber(serial3)) {
+      const near = (v, total) => v != null && Math.abs(v - total) <= Math.max(Math.min(PRICE_FLOOR, total * 0.1), total * 0.03);
+      const twice = twiceInOurs(ours).filter((t, _, g) => {
+        const total = g.reduce((n, x) => n + Math.abs(x.amount || 0), 0), cur2 = (t.currency || "").toUpperCase();
+        const stated = live.map((r) => ({ r, v: isRefund(t) ? r.refund : r.status === "REFUNDED" ? null : r.cost })).filter((x) => (x.v ?? 0) > 0);
+        return !near(stated.reduce((n, x) => n + (convertPeg(x.v, (x.r.currency || cur2).toUpperCase(), cur2) ?? 0), 0), total);
+      });
+      const sales = ours.filter((t) => (t.amount || 0) > 0), back = ours.filter(isRefund);
+      const paid = Math.max(sales.reduce((n, t) => n + (t.amount || 0), 0), sales.reduce((n, t) => n + (t.totalDoc || t.amount || 0), 0));
+      const returned = -back.reduce((n, t) => n + (t.amount || 0), 0);
+      const reissued = chainOf(serial3, chains).documents.length > 1 || rows.some((r) => /reissue/i.test(`${r.rawStatus} ${r.ticketType}`));
+      const cur = (ours[0].currency || "").toUpperCase(), oneCur = ours.every((t) => (t.currency || "").toUpperCase() === cur);
+      if (twice.length)
+        findings.push({
+          ...at(live[0]),
+          verdict: "OURS_LOOKS_WRONG",
+          note: `Our books hold the same ${isRefund(twice[0]) ? "refund" : "sale"} ${twice.length} times: ${twice.map((t) => `${money2(Math.abs(t.amount || 0))} on ${t.date || "no date"} (${t.source})`).join(" and ")}. One ticket is sold once and refunded once - check which row is the supplier's.`
+        });
+      else if (oneCur && paid > 0 && !reissued && returned - paid >= PRICE_FLOOR)
+        findings.push({
+          ...at(live[0]),
+          verdict: "OURS_LOOKS_WRONG",
+          note: `Our books refund ${money2(returned)} ${cur} on a ticket that cost ${money2(paid)}. Either the refund is another ticket's, or part of this one's cost is not recorded.`
+        });
+    }
+    if (isTicketNumber(serial3) && !said("PRICE_DIFFERS")) {
+      const p = pricedTwice(live, ours, convertPeg, PRICE_FLOOR, (r, v, cur) => (r.emds ?? []).some((e) => ourBySerial.has(e)) || pnrParts2(r.pnr).flatMap((x) => ourByPnr.get(x) ?? []).some((t) => (t.amount || 0) > 0 && (t.currency || "").toUpperCase() === cur && ticketMatchKey(t.ticketNo || "") !== serial3 && !theirSerials.has(ticketMatchKey(t.ticketNo || "")) && [t.amount || 0, t.totalDoc || 0].some((a) => Math.abs(a - v) <= Math.max(PRICE_FLOOR, v * 0.03))));
+      const each = (r) => `${money2(r.cost ?? 0)} ${r.currency}`;
+      if (p) {
+        findings.push({
+          ...at(p.extra[0]),
+          verdict: "PRICE_DIFFERS",
+          note: `Their sheet prices it ${p.all.length} times (${p.all.map((r) => `${each(r)} on row ${r.rowNo}${r.reqNum ? `, ${r.reqNum}` : ""}`).join("; ")}); we hold ${money2(p.held)} ${p.currency}. ` + (p.again ? "The same price is written twice: one of the rows is extra." : `${p.extra.map(each).join(" and ")} is not in our books under this number or this booking: a purchase we lack, or a row written twice.`)
+        });
+      }
+    }
+    if (isReference2(serial3)) {
+      const m = movementGap(live, ourBySerial.get(serial3) ?? [], convertPeg, PRICE_FLOOR, priceReviewed);
+      if (m && !findings.some((f) => f.verdict === "PRICE_DIFFERS" && f.serial === serial3))
+        findings.push({
+          ...at(m.row ?? live[0]),
+          verdict: "PRICE_DIFFERS",
+          note: `${serial3} is a booking, and the purchases on it are not the same: ${m.theirs.length} on their sheet (${m.theirs.map(money2).join(" + ")}), ${m.ours.length} in our books (${m.ours.map(money2).join(" + ")} ${m.currency}) - ${money2(Math.abs(m.gap))}` + (m.theirs.length === m.ours.length ? " apart." : m.gap > 0 ? " is not in our books." : " is not on their sheet.")
+        });
+    }
   }
   for (const f of findings) {
     const m = portalSource(f.sheet?.portal || "");
@@ -1624,8 +2500,8 @@ function compareTeamSheet(sheet, ledger, declaredRaw = [], periodRaw = {}, opts 
       const gaps = readings.flatMap((t) => [payable, fare].map((v) => t - v));
       const gap = gaps.sort((a, b) => Math.abs(a) - Math.abs(b))[0];
       const raw = Math.abs(r.cost ?? 0);
-      const sameNumber = across && [payable, fare].some((v) => Math.abs(raw - v) <= Math.max(0.5, v * 5e-3));
-      if (!sameNumber && Math.abs(gap) < Math.max(PRICE_FLOOR, each * 0.05)) continue;
+      const sameNumber = across && [payable, fare].some((v) => Math.abs(raw - v) <= Math.max(0.5, v * SAME_NUMBER));
+      if (!sameNumber && Math.abs(gap) < (bigGroup ? Math.max(PRICE_FLOOR, each * 0.05) : PRICE_FLOOR * docs.length)) continue;
       if (!sameNumber && priceReviewed(r)) continue;
       if (findings.some((f) => f.verdict === "PRICE_DIFFERS" && docs.includes(f.serial))) continue;
       const missingDocs = docs.filter((d) => !ourBySerial.has(d));
@@ -1709,7 +2585,7 @@ function compareTeamSheet(sheet, ledger, declaredRaw = [], periodRaw = {}, opts 
     const pnr = pnrKey(f.sheet?.pnr || f.pnr);
     if (!f.serial || !amount || !pnr) continue;
     const theirsRefund = (k) => (theirBySerial.get(k) ?? []).some((r) => r.status === "REFUNDED") || refundedByPnr.has(k);
-    const hits = ledger.filter((t) => isTicket(t) && isRefund(t) && inScope(t) && pnrParts(t.pnr).includes(pnr) && Math.abs(Math.abs(t.amount || 0) - amount) < 1);
+    const hits = ledger.filter((t) => isTicket(t) && isRefund(t) && inScope(t) && pnrParts2(t.pnr).includes(pnr) && Math.abs(Math.abs(t.amount || 0) - amount) < 1);
     const keys = [...new Set(hits.map((t) => ticketMatchKey(t.relatedTicket || "") || ticketMatchKey(t.ticketNo || "")))].filter((k) => k && k !== f.serial && !theirsRefund(k) && ![...refundRenamed.values()].includes(k));
     if (keys.length !== 1) continue;
     const ours = keys[0];
@@ -2460,76 +3336,6 @@ var pendingRow = (p, userId) => ({
   dedupe: p.dedupe
 });
 
-// src/core/integrations/airtableRequests.ts
-var isFlyadealRow = (r) => /flyadeal/i.test(r.airline || "") || /^\s*f3\b/i.test(r.portal || "");
-var isFlyadealTicket = (source) => /flyadeal/i.test(source || "");
-var isFlydubaiRow = (r) => /fly\s*dubai/i.test(r.airline || "") || /fly\s*dubai|^\s*fz\b/i.test(r.portal || "");
-var isFlydubaiTicket = (source) => /fly\s*dubai/i.test(source || "");
-var isAirArabiaRow = (r) => /air\s*arabia/i.test(r.airline || "") || /air\s*arabia|^\s*g9\b/i.test(r.portal || "");
-var isAirArabiaTicket = (source) => /air\s*arabia/i.test(source || "");
-var pnrVendorOfRow = (r) => isFlyadealRow(r) ? "F3" : isFlydubaiRow(r) ? "FZ" : isAirArabiaRow(r) ? "G9" : "";
-var pnrVendorOfTicket = (source) => isFlyadealTicket(source) ? "F3" : isFlydubaiTicket(source) ? "FZ" : isAirArabiaTicket(source) ? "G9" : "";
-var pnrParts2 = (p) => (p || "").toUpperCase().split(/[|,/\s]+/).filter(Boolean);
-var one2 = (req) => {
-  const parts = (req || "").split(",").map((x) => x.trim().toUpperCase()).filter(Boolean);
-  return parts.length === 1 ? parts[0] : parts.length ? "TWO" : "";
-};
-var held = (s) => /hold/i.test(s || "");
-var refundRow = (status) => /refund/i.test(status || "");
-var refundOurs = (status) => /refund/i.test(status || "");
-var add = (m, k, refund, req) => {
-  const e = m.get(k) ?? { sale: [], refund: [] };
-  (refund ? e.refund : e.sale).push(req);
-  m.set(k, e);
-};
-var rowsFor = (e, refund) => !e ? [] : refund ? e.refund : e.sale.length ? e.sale : e.refund;
-var single = (reqs) => {
-  const s = new Set(reqs);
-  return s.size === 1 && !s.has("TWO") ? [...s][0] : "";
-};
-var nearDay = (issued, date) => {
-  const a = Date.parse(String(issued || "").slice(0, 10)), b = Date.parse(String(date || "").slice(0, 10));
-  return !Number.isNaN(a) && !Number.isNaN(b) && Math.abs(a - b) / 864e5 <= BOOKING_DAYS_APART;
-};
-function requestsFor(missing, rows) {
-  const out = requestsAmong(missing, rows);
-  const done = new Set(out.map((f) => f.id));
-  for (const t of missing) {
-    if (done.has(t.id) || !t.date || !isBookingRef(t.ticketNo)) continue;
-    const near = rows.filter((r) => nearDay(r.issued, t.date));
-    if (near.length && near.length < rows.length) out.push(...requestsAmong([t], near));
-  }
-  return out;
-}
-function requestsAmong(missing, rows) {
-  const byDoc = /* @__PURE__ */ new Map();
-  const byPnr = /* @__PURE__ */ new Map();
-  for (const r of rows) {
-    if (held(r.status)) continue;
-    const req = one2(r.req_num);
-    if (!req) continue;
-    const refund = refundRow(r.status);
-    const v = pnrVendorOfRow(r);
-    if (v) for (const p of pnrParts2(r.pnr)) add(byPnr, `${v}:${p}`, refund, req);
-    for (const d of new Set([...r.serials, ...teamSerials(r.emd || "").map((x) => x.serial)].map(docKey).filter(Boolean)))
-      add(byDoc, d, refund, req);
-  }
-  const out = [];
-  for (const t of missing) {
-    const refund = refundOurs(t.status);
-    const byNo = single(rowsFor(byDoc.get(docKey(t.ticketNo)), refund));
-    if (byNo) {
-      out.push({ id: t.id, ticketNo: t.ticketNo, req: byNo, how: "ticket number" });
-      continue;
-    }
-    const v = pnrVendorOfTicket(t.source);
-    if (!v) continue;
-    const f = single(pnrParts2(t.pnr || t.ticketNo).flatMap((p) => rowsFor(byPnr.get(`${v}:${p}`), refund)));
-    if (f) out.push({ id: t.id, ticketNo: t.ticketNo, req: f, how: v === "F3" ? "flyadeal PNR" : v === "G9" ? "Air Arabia PNR" : "flydubai PNR" });
-  }
-  return out;
-}
-
 // src/core/integrations/airtableDetails.ts
 var first = (v) => (v || "").split(",").map((x) => x.trim().toUpperCase()).find(Boolean) ?? "";
 var routeOf = (r) => {
@@ -2661,567 +3467,6 @@ function matchExport(raw, held2, now = (/* @__PURE__ */ new Date()).toISOString(
   }
   const whole = live.length === 0 || sheets.length >= live.length * 0.9;
   return { rows, whole, gone: whole ? live.filter((r) => !used.has(r.record_id)) : [] };
-}
-
-// src/core/helpers/reqTokens.ts
-function reqTokensOf(req) {
-  return [...(req || "").toUpperCase().matchAll(/[A-Z]{2,6}\d{2,6}(?!\d)/g)].map((m) => m[0]);
-}
-
-// src/core/helpers/aviationProfit.ts
-var ourPart = (t, fallback = "") => ({
-  id: t.id,
-  ticketNo: t.ticketNo || t.pnr || "",
-  req: t.reqNum || "",
-  currency: (t.currency || fallback).toUpperCase(),
-  amount: Number(t.amount) || 0,
-  commission: Number(t.commission) || 0,
-  ...t.originalCurrency && t.originalAmount ? { origCurrency: t.originalCurrency.toUpperCase(), origAmount: Number(t.originalAmount) } : {}
-});
-var TO_SAR = { SAR: 1, AED: 3.75 / 3.6725, USD: 3.75 };
-var toCurrency = (v, from, to) => {
-  const f = TO_SAR[(from || "").toUpperCase()], t = TO_SAR[(to || "").toUpperCase()];
-  return f && t ? v * f / t : null;
-};
-var r2 = (n) => Math.round(n * 100) / 100;
-var riyadhDay = (iso) => {
-  const t = Date.parse(iso || "");
-  return Number.isNaN(t) ? "" : new Date(t + 3 * 36e5).toISOString().slice(0, 10);
-};
-var nearDay2 = (a, b) => {
-  const x = Date.parse(a), y = Date.parse(String(b || "").slice(0, 10));
-  return !Number.isNaN(x) && !Number.isNaN(y) && Math.abs(x - y) / 864e5 <= BOOKING_DAYS_APART;
-};
-var longRef = (pnr) => {
-  const k = ticketMatchKey(pnr || "");
-  return k && isBookingRef(k) && k.length >= 10 ? k : "";
-};
-function aviationProfit(rows, ledger, from = PROFIT_FROM, to = "", voided = [], opts = {}) {
-  const only = new Set((opts.only ?? []).flatMap(reqTokensOf));
-  const mineRow = (r) => !only.size || reqTokensOf(r.req_num).some((x) => only.has(x));
-  const gone = new Set([...voided].map(ticketMatchKey).filter(Boolean));
-  const ourNos = new Set(ledger.flatMap((t) => [ticketMatchKey(t.ticketNo || ""), longRef(t.pnr)]).filter(Boolean));
-  const docsOf = (r) => [...new Set([...r.serials, ...teamSerials(r.emd || "").map((x) => x.serial)].map(ticketMatchKey).filter((k) => k && (!isBookingRef(k) || ourNos.has(k))))];
-  const isSale = (r) => /^(issued|reissue)$/i.test((r.status || "").trim());
-  const onSaleRows = new Set(rows.filter((r) => isSale(r) && (r.net_cost ?? 0) > 0).flatMap(docsOf));
-  const ourBack = /* @__PURE__ */ new Map(), ourSold = /* @__PURE__ */ new Map();
-  for (const t of ledger) {
-    const k = ticketMatchKey(t.ticketNo || "");
-    if (!k) continue;
-    const m = (t.amount || 0) < 0 ? ourBack : ourSold, key = `${k}|${(t.currency || "").toUpperCase()}`;
-    m.set(key, (m.get(key) ?? 0) + Math.abs(t.amount || 0));
-  }
-  const near = (a, b) => Math.abs(a - b) <= Math.max(0.5, b * 5e-3);
-  const refundInNetCost = (r) => r.refund_amount == null && (r.net_cost ?? 0) > 0 && (() => {
-    const cur = (r.currency || "").toUpperCase();
-    const back = docsOf(r).reduce((n, d) => n + (ourBack.get(`${d}|${cur}`) ?? 0), 0);
-    const sold = docsOf(r).reduce((n, d) => n + (ourSold.get(`${d}|${cur}`) ?? 0), 0);
-    return back > 0 && near(r.net_cost ?? 0, back) && !near(r.net_cost ?? 0, sold);
-  })();
-  const refundedSale = (r) => !!opts.refunded && /cancel|refund/i.test(r.status || "") && docsOf(r).length > 0 && !docsOf(r).some((d) => onSaleRows.has(d)) && !refundInNetCost(r);
-  const priced = rows.filter((r) => (isSale(r) || refundedSale(r)) && (r.net_cost ?? 0) > 0).filter((r) => {
-    const d = riyadhDay(r.issued_at);
-    return d >= from && (!to || d <= to);
-  });
-  const parent = priced.map((_, i) => i);
-  const find = (i) => parent[i] === i ? i : parent[i] = find(parent[i]);
-  const owner = /* @__PURE__ */ new Map();
-  const bookingKey = (r) => {
-    const v = pnrVendorOfRow(r);
-    return v && !docsOf(r).length ? `${v}:${(r.pnr || "").toUpperCase().trim()}:${riyadhDay(r.issued_at)}` : "";
-  };
-  priced.forEach((r, i) => {
-    const keys = [...docsOf(r), bookingKey(r)].filter(Boolean);
-    for (const d of keys) {
-      const o = owner.get(d);
-      if (o === void 0) owner.set(d, i);
-      else parent[find(i)] = find(o);
-    }
-  });
-  const groups = /* @__PURE__ */ new Map();
-  priced.forEach((r, i) => {
-    const g = find(i);
-    groups.set(g, [...groups.get(g) ?? [], r]);
-  });
-  const bySerial = /* @__PURE__ */ new Map();
-  for (const t of ledger) {
-    if ((t.status || "").toUpperCase() === "FUND" || (t.amount || 0) < 0) continue;
-    const k = ticketMatchKey(t.ticketNo || "");
-    if (k) bySerial.set(k, [...bySerial.get(k) ?? [], t]);
-    const p = longRef(t.pnr);
-    if (p && p !== k) bySerial.set(p, [...bySerial.get(p) ?? [], t]);
-  }
-  const out = [];
-  for (const g of groups.values()) {
-    const first2 = g[0];
-    const currencies = [...new Set(g.map((r) => (r.currency || "").toUpperCase()))];
-    const currency = currencies[0] || "";
-    const docs = [...new Set(g.flatMap(docsOf))].filter((d) => !gone.has(d));
-    if (!docs.length && g.some((r) => docsOf(r).length)) continue;
-    let ours = docs.flatMap((d) => bySerial.get(d) ?? []);
-    if (!docs.length) {
-      const v = pnrVendorOfRow(first2);
-      const pnrs = (first2.pnr || "").toUpperCase().split(/[|,/\s]+/).filter(Boolean);
-      if (v) ours = [...bySerial.values()].flat().filter((t) => pnrVendorOfTicket(t.source) === v && pnrs.some((p) => (t.pnr || t.ticketNo || "").toUpperCase() === p) && nearDay2(riyadhDay(first2.issued_at), t.date || ""));
-    }
-    ours = [...new Map(ours.map((t) => [t.id, t])).values()];
-    let quoted = r2(g.reduce((n, r) => n + (r.net_cost ?? 0), 0));
-    const base = {
-      key: g.map((r) => r.record_id).join("+"),
-      req: [...new Set(g.map((r) => r.req_num).filter(Boolean))].join(", "),
-      member: (first2.team_member || "").trim() || "(no name)",
-      issued: riyadhDay(first2.issued_at),
-      cell: g.map((r) => (r.ticket_cell || "").replace(/\s+/g, " ").trim()).join(" + ").slice(0, 80),
-      pnr: first2.pnr || "",
-      docs: docs.length ? docs : ours.map((t) => t.ticketNo),
-      quoted,
-      currency
-    };
-    const parts = ours.map((t) => ourPart(t, currency));
-    const cutting = only.size > 0 && g.some((r) => !mineRow(r)) && g.some(mineRow);
-    const rowsHere = cutting ? g.filter(mineRow) : g;
-    const early = cutting ? {
-      ...base,
-      key: rowsHere.map((r) => r.record_id).join("+"),
-      req: [...new Set(rowsHere.map((r) => r.req_num))].join(", "),
-      quoted: r2(rowsHere.reduce((n, r) => n + (r.net_cost ?? 0), 0)),
-      split: [...new Set(g.filter((r) => !mineRow(r)).map((r) => r.req_num).filter(Boolean))]
-    } : base;
-    if (currencies.length > 1) {
-      const byCurrency = {};
-      for (const r of rowsHere) {
-        const k = (r.currency || "").toUpperCase();
-        byCurrency[k] = r2((byCurrency[k] ?? 0) + (r.net_cost ?? 0));
-      }
-      out.push({ ...early, cost: null, profit: null, state: "TWO_CURRENCIES", converted: false, mixedSheet: true, byCurrency });
-      continue;
-    }
-    if (!ours.length) {
-      out.push({ ...early, cost: null, profit: null, state: "NOT_IN_BOOKS", converted: false });
-      continue;
-    }
-    if (ours.some(awaitsSupplier)) {
-      out.push({ ...early, cost: null, profit: null, state: "AWAITING_SUPPLIER", converted: false, ours: parts });
-      continue;
-    }
-    let converted = false, cost = 0, comm = 0, ok = true;
-    const inQuoted = (t, v) => {
-      const cur = (t.currency || currency).toUpperCase();
-      return cur === currency ? v : toCurrency(v, cur, currency);
-    };
-    for (const t of ours) {
-      const v = inQuoted(t, t.amount || 0);
-      if (v === null) {
-        ok = false;
-        break;
-      }
-      cost += v;
-      comm += inQuoted(t, t.commission || 0) ?? 0;
-      if ((t.currency || currency).toUpperCase() !== currency) converted = true;
-    }
-    if (!ok) {
-      out.push({ ...early, cost: null, profit: null, state: "TWO_CURRENCIES", converted: false, ours: parts });
-      continue;
-    }
-    let perTicket = false;
-    if (g.length === 1 && docs.length > 1) {
-      const each = r2(quoted * docs.length);
-      if (Math.abs(each - cost) < Math.abs(quoted - cost)) {
-        quoted = each;
-        perTicket = true;
-      }
-    }
-    const rowQ = /* @__PURE__ */ new Map();
-    if (g.length > 1) {
-      let q = 0;
-      for (const r of g) {
-        const own = [...new Set(r.serials.map(ticketMatchKey).filter((k) => k && !isBookingRef(k) && !gone.has(k)))];
-        const v = r.net_cost ?? 0;
-        if (own.length > 1) {
-          const mine = ours.filter((t) => own.includes(ticketMatchKey(t.ticketNo || "")));
-          const c = mine.reduce((n, t) => n + (inQuoted(t, t.amount || 0) ?? 0), 0);
-          if (mine.length && Math.abs(v * own.length - c) < Math.abs(v - c)) {
-            q += v * own.length;
-            rowQ.set(r, v * own.length);
-            perTicket = true;
-            continue;
-          }
-        }
-        q += v;
-        rowQ.set(r, v);
-      }
-      quoted = r2(q);
-    }
-    if (only.size && g.some((r) => !mineRow(r)) && g.some(mineRow)) {
-      const part = r2(g.filter(mineRow).reduce((n, r) => n + (rowQ.get(r) ?? r.net_cost ?? 0), 0));
-      const here = ours.filter((t) => reqTokensOf(withoutAvMark(t.reqNum || "")).some((x) => only.has(x)));
-      let c2 = 0, m2 = 0;
-      if (here.length) for (const t of here) {
-        c2 += inQuoted(t, t.amount || 0) ?? 0;
-        m2 += inQuoted(t, t.commission || 0) ?? 0;
-      }
-      else {
-        const share = quoted ? part / quoted : 0;
-        c2 = cost * share;
-        m2 = comm * share;
-      }
-      const split = [...new Set(g.filter((r) => !mineRow(r)).map((r) => r.req_num).filter(Boolean))];
-      out.push({
-        ...base,
-        req: [...new Set(g.filter(mineRow).map((r) => r.req_num))].join(", "),
-        key: g.filter(mineRow).map((r) => r.record_id).join("+"),
-        quoted: part,
-        cost: r2(c2),
-        commission: r2(m2),
-        profit: r2(part - c2),
-        state: "COUNTED",
-        converted,
-        perTicket,
-        ours: (here.length ? here : ours).map((t) => ourPart(t, currency)),
-        split
-      });
-      continue;
-    }
-    out.push({ ...base, quoted, cost: r2(cost), commission: r2(comm), profit: r2(quoted - cost), state: "COUNTED", converted, perTicket, ours: parts });
-  }
-  return out.sort((a, b) => b.issued.localeCompare(a.issued) || a.req.localeCompare(b.req));
-}
-
-// src/core/helpers/priceReview.ts
-var PRICE_TOLERANCE = 1;
-var sameFigure = (theirs, ...ours) => ours.some((v) => Math.abs(theirs - v) <= Math.max(0.5, Math.abs(v) * 5e-3));
-var oneCurrency = (ps) => {
-  const c = [...new Set(ps.map((p) => p.currency))];
-  return c.length === 1 ? c[0] : "";
-};
-var HOME = /* @__PURE__ */ new Set(["SAR", "AED"]);
-function rateInto(ps, from, into) {
-  const booked = ps.length > 0 && ps.every((p) => p.origCurrency === from && (p.origAmount ?? 0) !== 0);
-  if (booked) {
-    const orig = ps.reduce((n, p) => n + Math.abs(p.origAmount), 0), amt = ps.reduce((n, p) => n + Math.abs(p.amount), 0);
-    if (orig > 0) return { rate: amt / orig, ownRate: true };
-  }
-  const peg = toCurrency(1, from, into);
-  return peg === null ? null : { rate: peg, ownRate: false };
-}
-var r22 = (n) => Math.round(n * 100) / 100;
-function classify(toOps, net, commission) {
-  const profit = toOps - net, markup = toOps - (net + commission);
-  if (profit < -PRICE_TOLERANCE) return "BELOW_NET";
-  if (profit <= PRICE_TOLERANCE) return "EXACTLY_NET";
-  if (markup > PRICE_TOLERANCE) return "MARKUP";
-  if (markup >= -PRICE_TOLERANCE) return "COMMISSION_ONLY";
-  return "PART_COMMISSION";
-}
-var NOT_COMPARED_WHY = {
-  NOT_IN_BOOKS: "Not in our books yet",
-  AWAITING_SUPPLIER: "Waiting for the supplier's report: our figure is still theirs",
-  TWO_CURRENCIES: "Priced in currencies that cannot be compared"
-};
-function priceReview(rows, ledger, opts = {}) {
-  const from = opts.wholeFile ? opts.from || "" : !opts.from || opts.from < PROFIT_FROM ? PROFIT_FROM : opts.from, to = opts.to || "";
-  const voided = [...opts.voided ?? []];
-  const gone = new Set(voided.map(ticketMatchKey).filter(Boolean));
-  const byDoc = /* @__PURE__ */ new Map();
-  for (const t of ledger) {
-    if ((t.status || "").toUpperCase() === "FUND") continue;
-    const k = ticketMatchKey(t.ticketNo || "");
-    if (k) byDoc.set(k, [...byDoc.get(k) ?? [], t]);
-    const p = longRef(t.pnr);
-    if (p && p !== k) byDoc.set(p, [...byDoc.get(p) ?? [], t]);
-  }
-  const want = new Set((opts.requests ?? []).flatMap(reqTokensOf));
-  const inScope = (theirReq, docs) => !want.size || reqTokensOf(theirReq).some((r) => want.has(r)) || !opts.wholeFile && docs.some((d) => (byDoc.get(ticketMatchKey(d)) ?? []).some((t) => reqTokensOf(t.reqNum || "").some((r) => want.has(r))));
-  const out = [];
-  for (const l of aviationProfit(rows, ledger, from, to, voided, { refunded: true, ...opts.wholeFile && opts.requests?.length ? { only: opts.requests } : {} })) {
-    if (!inScope(l.req, l.docs)) continue;
-    const base = {
-      key: `PRICE|${l.key}`,
-      kind: "SALE",
-      req: l.req,
-      member: l.member,
-      issued: l.issued,
-      docs: l.docs,
-      currency: l.currency,
-      toOps: l.quoted,
-      converted: l.converted,
-      ours: l.ours,
-      ...l.perTicket ? { perTicket: true } : {},
-      ...l.split ? { split: l.split } : {}
-    };
-    const oc = l.ours?.length && (l.state === "COUNTED" || l.state === "TWO_CURRENCIES" && !l.mixedSheet) ? oneCurrency(l.ours) : "";
-    if (oc && oc !== l.currency) {
-      const cost = r22(l.ours.reduce((n, p) => n + p.amount, 0)), comm = r22(l.ours.reduce((n, p) => n + p.commission, 0));
-      if (sameFigure(l.quoted, cost, cost + comm)) {
-        const price2 = r22(cost + comm);
-        out.push({
-          ...base,
-          currency: oc,
-          converted: false,
-          writtenAs: l.currency,
-          early: l.issued < PROFIT_FROM,
-          price: price2,
-          commission: comm,
-          net: cost,
-          markup: r22(l.quoted - price2),
-          profit: r22(l.quoted - cost),
-          result: "CURRENCY_WRONG",
-          asOurs: classify(l.quoted, cost, comm),
-          fingerprint: `${l.quoted}|${cost}|${comm}|${l.currency}`
-        });
-        continue;
-      }
-    }
-    if (oc && HOME.has(oc) && !HOME.has(l.currency)) {
-      const fx = rateInto(l.ours, l.currency, oc);
-      if (fx) {
-        const cost = r22(l.ours.reduce((n, p) => n + p.amount, 0)), comm = r22(l.ours.reduce((n, p) => n + p.commission, 0));
-        const toOps = r22(l.quoted * fx.rate), price2 = r22(cost + comm);
-        out.push({
-          ...base,
-          currency: oc,
-          toOps,
-          converted: false,
-          early: l.issued < PROFIT_FROM,
-          theirs: { currency: l.currency, amount: l.quoted, rate: fx.rate, ownRate: fx.ownRate },
-          price: price2,
-          commission: comm,
-          net: cost,
-          markup: r22(toOps - price2),
-          profit: r22(toOps - cost),
-          result: classify(toOps, cost, comm),
-          fingerprint: `${l.quoted}|${l.currency}|${cost}|${comm}`
-        });
-        continue;
-      }
-    }
-    if (l.byCurrency) {
-      for (const [cur, v] of Object.entries(l.byCurrency)) out.push({
-        ...base,
-        key: `${base.key}|${cur}`,
-        currency: cur,
-        toOps: v,
-        price: null,
-        commission: null,
-        net: null,
-        markup: null,
-        profit: null,
-        result: "NOT_COMPARED",
-        why: NOT_COMPARED_WHY[l.state] ?? l.state,
-        code: "TWO_CURRENCIES",
-        fingerprint: `${v}`
-      });
-      continue;
-    }
-    if (l.state !== "COUNTED" || l.cost === null) {
-      out.push({
-        ...base,
-        price: null,
-        commission: null,
-        net: null,
-        markup: null,
-        profit: null,
-        result: "NOT_COMPARED",
-        why: NOT_COMPARED_WHY[l.state] ?? l.state,
-        code: l.state,
-        fingerprint: `${l.quoted}`
-      });
-      continue;
-    }
-    const commission = l.commission ?? 0, price = r22(l.cost + commission);
-    out.push({
-      ...base,
-      early: l.issued < PROFIT_FROM,
-      price,
-      commission,
-      net: l.cost,
-      markup: r22(l.quoted - price),
-      profit: r22(l.quoted - l.cost),
-      result: classify(l.quoted, l.cost, commission),
-      fingerprint: `${l.quoted}|${l.cost}|${commission}`
-    });
-  }
-  const refunds = /* @__PURE__ */ new Map();
-  for (const r of rows) {
-    if (!/cancel|refund/i.test(r.status || "") && !r.refund_amount) continue;
-    const d = riyadhDay(r.issued_at);
-    if (d < from || to && d > to) continue;
-    const docs = [...new Set(r.serials.map(ticketMatchKey).filter((k2) => k2 && (!isBookingRef(k2) || byDoc.has(k2)) && !gone.has(k2)))].sort();
-    if (!docs.length) continue;
-    const k = docs.join("/");
-    refunds.set(k, [...refunds.get(k) ?? [], r]);
-  }
-  for (const [k, all] of refunds) {
-    const g = opts.wholeFile && want.size ? all.filter((r) => reqTokensOf(r.req_num).some((x) => want.has(x))) : all;
-    if (!g.length) continue;
-    const first2 = g[0], docs = k.split("/");
-    if (!inScope(first2.req_num, docs)) continue;
-    const currency = (first2.currency || "").toUpperCase();
-    let given = g.some((r) => r.refund_amount != null) ? r22(g.reduce((n, r) => n + (r.refund_amount ?? 0), 0)) : null;
-    const ours = [...new Map(docs.flatMap((d) => byDoc.get(d) ?? []).map((t) => [t.id, t])).values()].filter((t) => (t.amount || 0) < 0 && !isHiddenProfit(t));
-    const parts = ours.map((t) => ourPart(t, currency));
-    let back = 0, recalled = 0, converted = false, ok = true;
-    for (const t of ours) {
-      const cur = (t.currency || currency).toUpperCase();
-      const v = cur === currency ? Math.abs(t.amount) : toCurrency(Math.abs(t.amount), cur, currency);
-      if (v === null) {
-        ok = false;
-        break;
-      }
-      recalled += Math.abs((cur === currency ? t.commission : toCurrency(t.commission || 0, cur, currency)) || 0);
-      back += v;
-      if (cur !== currency) converted = true;
-    }
-    if (given === null && ok && ours.length && !converted) {
-      const nc = r22(g.reduce((n, r) => n + (Number(r.net_cost) || 0), 0));
-      const sold = docs.flatMap((d) => byDoc.get(d) ?? []).filter((t) => (t.amount || 0) >= 0).reduce((n, t) => n + (t.amount || 0), 0);
-      const near = (a, b) => Math.abs(a - b) <= Math.max(0.5, Math.abs(b) * 5e-3);
-      if (nc > 0 && near(nc, r22(back)) && !near(nc, sold)) given = nc;
-    }
-    const base = {
-      key: `REFUND|${g.map((r) => r.record_id).join("+")}`,
-      kind: "REFUND",
-      req: first2.req_num,
-      early: riyadhDay(first2.issued_at) < PROFIT_FROM,
-      member: (first2.team_member || "").trim() || "(no name)",
-      issued: riyadhDay(first2.issued_at),
-      docs,
-      currency,
-      toOps: given ?? 0,
-      price: null,
-      commission: null,
-      converted,
-      ours: parts
-    };
-    const oc = given !== null && parts.length ? oneCurrency(parts) : "";
-    if (oc && oc !== currency) {
-      const b = r22(parts.reduce((n, p) => n + Math.abs(p.amount), 0)), rc = r22(parts.reduce((n, p) => n + Math.abs(p.commission), 0));
-      if (sameFigure(given, b, b + rc)) {
-        const g2 = r22(b + rc), t2 = r22(g2 - given);
-        out.push({
-          ...base,
-          currency: oc,
-          converted: false,
-          writtenAs: currency,
-          price: g2,
-          commission: r22(-rc) || 0,
-          net: b,
-          markup: t2,
-          profit: r22(b - given),
-          result: "CURRENCY_WRONG",
-          asOurs: t2 < -PRICE_TOLERANCE ? "REFUND_ABOVE" : t2 > PRICE_TOLERANCE ? "REFUND_KEPT" : "REFUND_SAME",
-          fingerprint: `${given}|${b}|${rc}|${currency}`
-        });
-        continue;
-      }
-    }
-    if (oc && HOME.has(oc) && !HOME.has(currency)) {
-      const fx = rateInto(parts, currency, oc);
-      if (fx) {
-        const b = r22(parts.reduce((n, p) => n + Math.abs(p.amount), 0)), rc = r22(parts.reduce((n, p) => n + Math.abs(p.commission), 0));
-        const g2 = r22(b + rc), mine = r22(given * fx.rate), t2 = r22(g2 - mine);
-        out.push({
-          ...base,
-          currency: oc,
-          toOps: mine,
-          converted: false,
-          theirs: { currency, amount: given, rate: fx.rate, ownRate: fx.ownRate },
-          price: g2,
-          commission: r22(-rc) || 0,
-          net: b,
-          markup: t2,
-          profit: r22(b - mine),
-          result: t2 < -PRICE_TOLERANCE ? "REFUND_ABOVE" : t2 > PRICE_TOLERANCE ? "REFUND_KEPT" : "REFUND_SAME",
-          fingerprint: `${given}|${currency}|${b}|${rc}`
-        });
-        continue;
-      }
-    }
-    const why = given === null ? "No Refund Amount on their sheet" : !ours.length ? "Refund not in our books yet" : !ok ? "Priced in currencies that cannot be compared" : "";
-    const code = given === null ? "NO_REFUND_AMOUNT" : !ours.length ? "REFUND_NOT_IN_OURS" : "TWO_CURRENCIES";
-    if (why) {
-      out.push({ ...base, net: null, markup: null, profit: null, result: "NOT_COMPARED", why, code, fingerprint: `${given}` });
-      continue;
-    }
-    const gross = r22(back + recalled), team = r22(gross - given);
-    out.push({
-      ...base,
-      price: gross,
-      commission: r22(-recalled) || 0,
-      net: r22(back),
-      markup: team,
-      profit: r22(back - given),
-      result: team < -PRICE_TOLERANCE ? "REFUND_ABOVE" : team > PRICE_TOLERANCE ? "REFUND_KEPT" : "REFUND_SAME",
-      fingerprint: `${given}|${r22(back)}|${r22(recalled)}`
-    });
-  }
-  for (const t of ledger) {
-    if (!isHiddenProfit(t) || ticketMatchKey(t.ticketNo || "") && gone.has(ticketMatchKey(t.ticketNo || ""))) continue;
-    const day = (t.date || "").slice(0, 10);
-    if (opts.from && day < opts.from || opts.to && day > opts.to) continue;
-    const req = withoutAvMark(t.reqNum);
-    if (want.size && !reqTokensOf(req).some((r) => want.has(r))) continue;
-    const back = r22(Math.abs(t.amount || 0)), recalled = r22(Math.abs(Number(t.commission) || 0));
-    out.push({
-      key: `AV|${t.id}`,
-      kind: "REFUND",
-      req,
-      member: "Marked AV",
-      issued: day,
-      docs: [t.ticketNo || t.pnr || ""],
-      currency: (t.currency || "").toUpperCase(),
-      toOps: 0,
-      price: r22(back + recalled),
-      commission: r22(-recalled) || 0,
-      net: back,
-      markup: r22(back + recalled),
-      profit: back,
-      result: "AV_PROFIT",
-      converted: false,
-      ours: [ourPart(t)],
-      fingerprint: `${back}|${recalled}`
-    });
-  }
-  const taken = new Set(out.flatMap((l) => l.key.replace(/^(PRICE|REFUND|AV)\|/, "").replace(/\|[A-Z]{3}$/, "").split("+")));
-  const keysOf = (r) => {
-    const d = [...r.serials, ...String(r.emd || "").split(/[^0-9A-Z]+/i)].map((x) => ticketMatchKey(x || "")).filter((k) => k && !isBookingRef(k));
-    return d.length ? d : (r.pnr || "").toUpperCase().split(/[|,/\s]+/).filter(Boolean).map((p) => `PNR:${p}`);
-  };
-  const charged = new Set(rows.filter((r) => /^(issued|reissue)$/i.test((r.status || "").trim()) && (r.net_cost ?? 0) > 0).flatMap(keysOf));
-  for (const r of rows) {
-    if (taken.has(r.record_id) || /hold/i.test(r.status || "") || /void/i.test(r.status || "") && !r.refund_amount) continue;
-    const restated = /cancel|refund|void/i.test(r.status || "") && (keysOf(r).some((k) => charged.has(k)) || /void/i.test(r.status || ""));
-    const v = r22((restated ? 0 : r.net_cost ?? 0) - (r.refund_amount ?? 0));
-    if (Math.abs(v) < 5e-3) continue;
-    const day = riyadhDay(r.issued_at);
-    if (day < from || to && day > to || want.size && !reqTokensOf(r.req_num).some((x) => want.has(x))) continue;
-    const all = [...new Set([...r.serials, ...String(r.emd || "").split(/[^0-9A-Z]+/i)].map((x) => ticketMatchKey(x || "")).filter(Boolean))];
-    const docs = all.filter((k) => !isBookingRef(k) || byDoc.has(k));
-    const why = docs.length && docs.every((d) => gone.has(d)) ? v > 0 ? "Voided in ours (Voids register); their sheet still charges operations for it" : "Voided in ours (Voids register); their sheet gives operations this back" : !docs.length ? "No ticket number on their row (booking reference only): nothing to match it on" : "On their sheet; not matched to a ticket of ours";
-    const code = docs.length && docs.every((d) => gone.has(d)) ? v > 0 ? "VOID_CHARGED" : "VOID_GIVEN_BACK" : !docs.length ? "NO_TICKET_NUMBER" : "NOT_MATCHED";
-    out.push({
-      key: `ROW|${r.record_id}`,
-      kind: v > 0 ? "SALE" : "REFUND",
-      req: r.req_num,
-      early: day < PROFIT_FROM,
-      member: (r.team_member || "").trim() || "(no name)",
-      issued: day,
-      docs: docs.length ? docs : [r.pnr || r.record_id],
-      currency: (r.currency || "").toUpperCase(),
-      toOps: Math.abs(v),
-      price: null,
-      commission: null,
-      net: null,
-      markup: null,
-      profit: null,
-      result: "NOT_COMPARED",
-      why,
-      code,
-      converted: false,
-      fingerprint: `${v}`
-    });
-  }
-  return out.sort((a, b) => a.req.localeCompare(b.req) || a.issued.localeCompare(b.issued) || a.kind.localeCompare(b.kind));
 }
 
 // src/core/helpers/sheetDataIssues.ts

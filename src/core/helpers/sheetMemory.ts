@@ -20,13 +20,15 @@ export const explanationKey = (f: { verdict: string; serial?: string; pnr?: stri
 
 /** The figures a difference stands on. */
 export function fingerprint(f: {
-  theirReq?: string; reqNum?: string;
-  sheet?: { cost?: number | null; refund?: number | null; currency?: string; status?: string } | null;
+  theirReq?: string; reqNum?: string; verdict?: string;
+  sheet?: { cost?: number | null; refund?: number | null; currency?: string; status?: string; name?: string } | null;
   ours: { amount?: number }[];
 }): string {
   const ours = Math.round(f.ours.reduce((n, t) => n + (t.amount || 0), 0) * 100) / 100;
   return [f.sheet?.status ?? '', f.sheet?.cost ?? '', f.sheet?.refund ?? '', f.sheet?.currency ?? '',
-    ours, (f.theirReq || '').toUpperCase(), (f.reqNum || '').toUpperCase()].join('|');
+    ours, (f.theirReq || '').toUpperCase(), (f.reqNum || '').toUpperCase(),
+    // A name explained is that name: another one is another question.
+    ...(f.verdict === 'NAME_DIFFERS' ? [(f.sheet?.name || '').toUpperCase()] : [])].join('|');
 }
 
 export interface Explanation { id: string; findingKey: string; fingerprint: string; note: string; createdBy?: string; createdAt?: string }
