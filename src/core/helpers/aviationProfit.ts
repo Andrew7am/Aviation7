@@ -268,21 +268,3 @@ export function aviationProfit(rows: ProfitSheetRow[], ledger: Ticket[], from = 
   }
   return out.sort((a, b) => b.issued.localeCompare(a.issued) || a.req.localeCompare(b.req));
 }
-
-export interface ProfitTotal { key: string; tickets: number; profit: Record<string, number>; inSar: number; losses: number }
-
-/** Counted lines added up by member, request or month, per currency and in riyals. */
-export function profitBy(lines: ProfitLine[], keyOf: (l: ProfitLine) => string): ProfitTotal[] {
-  const m = new Map<string, ProfitTotal>();
-  for (const l of lines) {
-    if (l.state !== 'COUNTED' || l.profit === null) continue;
-    const k = keyOf(l);
-    const e = m.get(k) ?? { key: k, tickets: 0, profit: {}, inSar: 0, losses: 0 };
-    e.tickets += Math.max(1, l.docs.length);
-    e.profit[l.currency] = r2((e.profit[l.currency] ?? 0) + l.profit);
-    e.inSar = r2(e.inSar + (toCurrency(l.profit, l.currency, 'SAR') ?? 0));
-    if (l.profit < -0.005) e.losses++;
-    m.set(k, e);
-  }
-  return [...m.values()].sort((a, b) => b.inSar - a.inSar);
-}

@@ -163,6 +163,17 @@ export function priceReview(rows: ProfitSheetRow[], ledger: Ticket[], opts: Pric
     const p = longRef(t.pnr);
     if (p && p !== k) byDoc.set(p, [...(byDoc.get(p) ?? []), t]);
   }
+  /* A refund BSP filed under a number of its own names the ticket it pays back
+     (0079555403 for 5513427781, KSAML2591); their sheet writes it on that
+     ticket's row. Without this it read "Refund not in our books yet" on one
+     side and a refund nobody had claimed on the other (28 Dec 2026). */
+  const onSheet = new Set(rows.flatMap(r => r.serials).map(ticketMatchKey).filter(Boolean));
+  const refundOf = new Map<string, Ticket[]>();
+  for (const t of ledger) {
+    if ((t.amount || 0) >= 0 || !t.relatedTicket || /^(FUND|ADM|ACM)$/i.test(t.status || '')) continue;
+    const own = ticketMatchKey(t.ticketNo || ''), of = ticketMatchKey(t.relatedTicket);
+    if (of && of !== own && !onSheet.has(own)) refundOf.set(of, [...(refundOf.get(of) ?? []), t]);
+  }
   const want = new Set((opts.requests ?? []).flatMap(reqTokensOf));
   /* A file's money is their rows for it (29 Nov 2026): a row they charge to
      another request is that request's, even when our ticket sits in this
@@ -252,7 +263,8 @@ export function priceReview(rows: ProfitSheetRow[], ledger: Ticket[], opts: Pric
     if (!inScope(first.req_num, docs)) continue;
     const currency = (first.currency || '').toUpperCase();
     let given = g.some(r => r.refund_amount != null) ? r2(g.reduce((n, r) => n + (r.refund_amount ?? 0), 0)) : null;
-    const ours = [...new Map(docs.flatMap(d => byDoc.get(d) ?? []).map(t => [t.id, t])).values()].filter(t => (t.amount || 0) < 0 && !isHiddenProfit(t));
+    const ours = [...new Map(docs.flatMap(d => [...(byDoc.get(d) ?? []), ...(refundOf.get(d) ?? [])]).map(t => [t.id, t])).values()]
+      .filter(t => (t.amount || 0) < 0 && !isHiddenProfit(t));
     const parts = ours.map(t => ourPart(t, currency));
     let back = 0, recalled = 0, converted = false, ok = true;
     for (const t of ours) {

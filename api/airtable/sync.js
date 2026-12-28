@@ -1055,6 +1055,13 @@ function priceReview(rows, ledger, opts = {}) {
     const p = longRef(t.pnr);
     if (p && p !== k) byDoc.set(p, [...byDoc.get(p) ?? [], t]);
   }
+  const onSheet = new Set(rows.flatMap((r) => r.serials).map(ticketMatchKey).filter(Boolean));
+  const refundOf = /* @__PURE__ */ new Map();
+  for (const t of ledger) {
+    if ((t.amount || 0) >= 0 || !t.relatedTicket || /^(FUND|ADM|ACM)$/i.test(t.status || "")) continue;
+    const own = ticketMatchKey(t.ticketNo || ""), of = ticketMatchKey(t.relatedTicket);
+    if (of && of !== own && !onSheet.has(own)) refundOf.set(of, [...refundOf.get(of) ?? [], t]);
+  }
   const want = new Set((opts.requests ?? []).flatMap(reqTokensOf));
   const inScope = (theirReq, docs) => !want.size || reqTokensOf(theirReq).some((r) => want.has(r)) || !opts.wholeFile && docs.some((d) => (byDoc.get(ticketMatchKey(d)) ?? []).some((t) => reqTokensOf(t.reqNum || "").some((r) => want.has(r))));
   const out = [];
@@ -1183,7 +1190,7 @@ function priceReview(rows, ledger, opts = {}) {
     if (!inScope(first2.req_num, docs)) continue;
     const currency = (first2.currency || "").toUpperCase();
     let given = g.some((r) => r.refund_amount != null) ? r22(g.reduce((n, r) => n + (r.refund_amount ?? 0), 0)) : null;
-    const ours = [...new Map(docs.flatMap((d) => byDoc.get(d) ?? []).map((t) => [t.id, t])).values()].filter((t) => (t.amount || 0) < 0 && !isHiddenProfit(t));
+    const ours = [...new Map(docs.flatMap((d) => [...byDoc.get(d) ?? [], ...refundOf.get(d) ?? []]).map((t) => [t.id, t])).values()].filter((t) => (t.amount || 0) < 0 && !isHiddenProfit(t));
     const parts = ours.map((t) => ourPart(t, currency));
     let back = 0, recalled = 0, converted = false, ok = true;
     for (const t of ours) {

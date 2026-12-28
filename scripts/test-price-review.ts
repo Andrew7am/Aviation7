@@ -332,5 +332,14 @@ console.log('\n16. A booking reference our books hold as the ticket (Riyadh Air,
   check('...nothing left uncompared', priceTotals(l2, false).map(t => [t.charged, t.net, t.uncompared]), [[20, 20, 0]]);
 }
 
+console.log('\nA refund filed under a number of its own');
+{
+  const rows = [row({ net_cost: 1000 }), row({ record_id: 'r2', status: 'Cancelled/Refunded', net_cost: 1000, refund_amount: 800, issued_at: '2026-12-01T08:00:00Z' })];
+  const books = [tk({ commission: 0, amount: 1000 }), tk({ ticketNo: '0079500001', relatedTicket: '5513727400', status: 'REFUND', amount: -800, commission: 0, totalDoc: -800, date: '2026-12-01' })];
+  const read = (b: Ticket[]) => priceReview(rows, b, { requests: ['KSAML2900'], wholeFile: true }).map(l => [l.kind, l.result]).sort();
+  check('is the refund of the ticket it pays back', read(books), [['REFUND', 'REFUND_SAME'], ['SALE', 'EXACTLY_NET']]);
+  check('...and an ADM written against that ticket is not', read([books[0], { ...books[1], status: 'ADM' }]).some(l => l[1] === 'REFUND_SAME'), false);
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

@@ -942,7 +942,7 @@ function MainApp({ user, role }: { user: User; role: Role }) {
           onConfirmFromStatement={handleConfirmFromStatement} onVoidDropped={handleVoidDropped} />
       )}
       {view === 'iatastatement' && <IataStatement tickets={tickets} wallets={vendorBalancesLive} topUps={topUps} />}
-      {view === 'profit' && <AviationProfit tickets={tickets} voidedNos={voidNos} />}
+      {view === 'profit' && <AviationProfit tickets={tickets} voidedNos={voidNos} userId={user.id} userEmail={user.email} canDecide={isAdmin} />}
       {view === 'taxinvoices' && (
         <TaxInvoices tickets={tickets} invoices={taxInvoices}
           {...(isAdmin ? { onUpload: uploadTaxInvoices, onDelete: removeTaxInvoice } : {})} />

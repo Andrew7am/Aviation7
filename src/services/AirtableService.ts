@@ -40,6 +40,12 @@ const notice = (r: any): AirtableNotice => ({
   state: r.state, createdAt: r.created_at, decidedBy: r.decided_by, decidedAt: r.decided_at,
 });
 
+/** What the price review and the profit page read of their sheet. */
+const PROFIT_COLS = 'record_id, serials, pnr, status, req_num, net_cost, refund_amount, currency, issued_at, team_member, client_name, portal, airline, ticket_cell, emd:sheet_row->>"EMD Number"';
+const toProfitRow = (r: any): ProfitSheetRow => ({ record_id: r.record_id, serials: r.serials ?? [], pnr: r.pnr ?? '', status: r.status ?? '', req_num: r.req_num ?? '',
+  net_cost: r.net_cost == null ? null : Number(r.net_cost), refund_amount: r.refund_amount == null ? null : Number(r.refund_amount), currency: r.currency ?? '', issued_at: r.issued_at ?? null,
+  team_member: r.team_member ?? '', client_name: r.client_name ?? '', portal: r.portal ?? '', airline: r.airline ?? '', ticket_cell: r.ticket_cell ?? '', emd: r.emd ?? '' });
+
 export class AirtableService {
   /** Their rows, as their export would print them, oldest first. */
   async liveSheetRows(): Promise<Record<string, string>[]> {
@@ -131,17 +137,23 @@ export class AirtableService {
     return data ?? [];
   }
 
-  /** What each of their rows says about requests - for filling ours. */
-  /** Their priced rows issued on or after `from`, with only the cells the profit page reads. */
-  async profitRows(from: string): Promise<ProfitSheetRow[]> {
+  /**
+   * Their rows from `from`, and the older rows of the same tickets: a refund
+   * row whose Issued row is from before was read as a sale at the fee that was
+   * kept (UAEVP771, 28 Dec 2026). `also`: tickets to find on their sheet
+   * whatever the date - what the supplier refunded us since.
+   */
+  async profitRows(from: string, also: string[] = []): Promise<ProfitSheetRow[]> {
     // Riyadh midnight of `from`, in UTC.
     const since = new Date(Date.parse(`${from}T00:00:00Z`) - 3 * 3600_000).toISOString();
     const rows = await fetchAllRows<any>((f, t) =>
-      supabase.from('airtable_tickets').select('record_id, serials, pnr, status, req_num, net_cost, refund_amount, currency, issued_at, team_member, client_name, portal, airline, ticket_cell, emd:sheet_row->>"EMD Number"')
-        .eq('deleted', false).gte('issued_at', since).order('record_id').range(f, t));
-    return rows.map(r => ({ record_id: r.record_id, serials: r.serials ?? [], pnr: r.pnr ?? '', status: r.status ?? '', req_num: r.req_num ?? '',
-      net_cost: r.net_cost == null ? null : Number(r.net_cost), refund_amount: r.refund_amount == null ? null : Number(r.refund_amount), currency: r.currency ?? '', issued_at: r.issued_at ?? null,
-      team_member: r.team_member ?? '', client_name: r.client_name ?? '', portal: r.portal ?? '', airline: r.airline ?? '', ticket_cell: r.ticket_cell ?? '', emd: r.emd ?? '' }));
+      supabase.from('airtable_tickets').select(PROFIT_COLS).eq('deleted', false).gte('issued_at', since).order('record_id').range(f, t));
+    const serials = [...new Set([...rows.flatMap(r => r.serials ?? []), ...also])].filter(x => /^[A-Z0-9]+$/i.test(x));
+    const older = (await Promise.all(Array.from({ length: Math.ceil(serials.length / 150) }, (_, i) => serials.slice(i * 150, i * 150 + 150)).map(part =>
+      fetchAllRows<any>((f, t) => supabase.from('airtable_tickets').select(PROFIT_COLS).eq('deleted', false).lt('issued_at', since)
+        .overlaps('serials', part).order('record_id').range(f, t))))).flat();
+    return [...new Map([...rows, ...older].map(r => [r.record_id, r])).values()].map(toProfitRow)
+      .sort((a, b) => (a.record_id < b.record_id ? -1 : 1));
   }
 
   /** Their rows for these requests, whatever their date: a file's whole sheet. */
@@ -149,14 +161,12 @@ export class AirtableService {
     const keys = [...new Set(requests.map(r => (r || '').toUpperCase().replace(/[^A-Z0-9]/g, '')).filter(Boolean))];
     if (!keys.length) return [];
     const rows = await fetchAllRows<any>((f, t) =>
-      supabase.from('airtable_tickets').select('record_id, serials, pnr, status, req_num, net_cost, refund_amount, currency, issued_at, team_member, client_name, portal, airline, ticket_cell, emd:sheet_row->>"EMD Number"')
+      supabase.from('airtable_tickets').select(PROFIT_COLS)
         .eq('deleted', false).or(keys.map(k => `req_num.ilike.%${k}%`).join(',')).order('record_id').range(f, t));
-    return rows.map(r => ({ record_id: r.record_id, serials: r.serials ?? [], pnr: r.pnr ?? '', status: r.status ?? '', req_num: r.req_num ?? '',
-      net_cost: r.net_cost == null ? null : Number(r.net_cost), refund_amount: r.refund_amount == null ? null : Number(r.refund_amount),
-      currency: r.currency ?? '', issued_at: r.issued_at ?? null, team_member: r.team_member ?? '', client_name: r.client_name ?? '', portal: r.portal ?? '',
-      airline: r.airline ?? '', ticket_cell: r.ticket_cell ?? '', emd: r.emd ?? '' }));
+    return rows.map(toProfitRow);
   }
 
+  /** What each of their rows says about requests - for filling ours. */
   async reqSources(): Promise<{ serials: string[]; emd: string; pnr: string; req_num: string; status: string; portal: string; airline: string; issued: string | null }[]> {
     const rows = await fetchAllRows<any>((from, to) =>
       // The EMD cell alone, not the whole sheet: 2.5 MB of a 2.8 MB read, every import.

@@ -172,7 +172,7 @@ export const PriceReview: React.FC<{
       'Ticket price': l.price ?? '', 'Commission': l.commission ?? '',
       'Our net': l.kind === 'SALE' ? (l.net ?? '') : '', 'Given to operations': l.kind === 'SALE' ? l.toOps : '',
       'Refunded to us': l.kind === 'REFUND' ? (l.net ?? '') : '', 'Refunded to operations': l.kind === 'REFUND' ? l.toOps : '',
-      'Aviation profit': l.markup ?? '', 'Our profit (commission + aviation)': l.profit ?? '',
+      'Markup and refunds': l.markup ?? '', 'Aviation profit (commission + markup and refunds)': l.profit ?? '',
       'Result': RESULT_LABEL[l.result] + (l.asOurs ? ` (in ${l.currency}: ${RESULT_LABEL[l.asOurs]})` : ''), 'Before 9 Nov': l.early ? 'yes' : '', 'What it means': l.why || RESULT_MEANS[l.result],
       'Reason': reasonFor(l, byKey)?.note ?? '', 'Reason by': reasonFor(l, byKey)?.createdBy ?? '',
       ...(l.converted ? { 'Note': 'Our cost was in another currency, converted at the peg' } : {}),
@@ -181,10 +181,10 @@ export const PriceReview: React.FC<{
     });
     const total = (t: PriceTotal) => ({
       'Request': t.req, 'Currency': t.currency, 'Tickets compared': t.tickets,
-      'Charged to operations': t.charged, 'Our net': t.net, 'Commission': t.commission, 'Aviation profit': t.aviation,
+      'Charged to operations': t.charged, 'Our net': t.net, 'Commission': t.commission, 'Markup and refunds': t.aviation,
       'Not compared yet (their figure)': t.uncompared,
-      'Our profit (commission + aviation)': t.profit,
-      'Aviation: markup': t.markup, 'Aviation: given below the price': t.belowPrice, 'Aviation: refunds kept (+) / given over (-)': t.refunds,
+      'Aviation profit (commission + markup and refunds)': t.profit,
+      'Markup': t.markup, 'Given below the price': t.belowPrice, 'Refunds kept (+) / given over (-)': t.refunds,
       ...Object.fromEntries(ORDER.map(r => [RESULT_LABEL[r], t.counts[r] ?? 0])),
     });
     const wb = XLSX.utils.book_new();
@@ -197,9 +197,9 @@ export const PriceReview: React.FC<{
     XLSX.utils.sheet_add_aoa(summary, [[],
       ['Scope', scope], ['Before 9 Nov', `Before ${PROFIT_FROM} their Net Cost was the cost: those tickets are added up but never asked about and never hold a file`],
       ['Their figures', 'Net Cost (given to operations) and Refund Amount, from their sheet as last uploaded'],
-      ['Charged to operations', 'All of their sheet: our net + commission + aviation profit, after refunds, + their figure on lines not compared yet'],
-      ['Aviation profit', 'Markup above the ticket price, less anything given below it, plus what refunds left with the team'],
-      ['Our profit', 'Commission + aviation profit = charged to operations - our net'],
+      ['Charged to operations', 'All of their sheet: our net + commission + markup and refunds + their figure on lines not compared yet'],
+      ['Markup and refunds', 'Markup above the ticket price, less anything given below it, plus what refunds left with the team'],
+      ['Aviation profit', 'Commission + markup and refunds = charged to operations - our net. The same as on the Aviation profit page'],
       ['Rounding', 'A difference of 1.00 or less is taken as none'],
       ['Exported', new Date().toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })]], { origin: -1 });
     XLSX.utils.book_append_sheet(wb, summary, 'Summary');
@@ -212,8 +212,8 @@ export const PriceReview: React.FC<{
       'Ticket(s)': i.docs.join(' / '), 'Amount': i.amount, 'Currency': i.currency, 'Detail': i.detail, 'Who puts it right': DATA_ISSUE_FIX[i.kind] }))), 'Data not right');
     if (byName.length) XLSX.utils.book_append_sheet(wb, XLSX.utils.json_to_sheet(byName.map(n => ({
       'Name': n.name, 'Also written as': n.alsoWritten.join(' ; '), 'Currency': n.currency, 'Tickets compared': n.tickets,
-      'Charged to operations': n.charged, 'Our net': n.net, 'Commission': n.commission, 'Aviation profit': n.aviation,
-      'Not compared yet (their figure)': n.uncompared, 'Our profit (commission + aviation)': n.profit,
+      'Charged to operations': n.charged, 'Our net': n.net, 'Commission': n.commission, 'Markup and refunds': n.aviation,
+      'Not compared yet (their figure)': n.uncompared, 'Aviation profit (commission + markup and refunds)': n.profit,
       'Charged in SAR': inSar({ [n.currency]: n.charged }).left.length ? '' : inSar({ [n.currency]: n.charged }).sar,
     }))), 'By name');
     if (vsBooks) {
@@ -275,13 +275,16 @@ export const PriceReview: React.FC<{
                     {t.counts.AV_PROFIT ? ` · ${t.counts.AV_PROFIT} refund${t.counts.AV_PROFIT === 1 ? '' : 's'} marked AV` : ''}
                     {t.counts.NOT_COMPARED ? ` · ${t.counts.NOT_COMPARED} not compared (left out, see Not compared)` : ''}</>}
               </div>
-              {/* The file the way it is talked about: charged = net + commission + aviation. */}
+              {/* The file the way it is talked about: charged = net + commission + markup and refunds.
+                  "Aviation profit" is the last two together, here and on its own page: it
+                  was the last one alone here, and neither figure explained the other
+                  (the user and their manager, 28 Dec 2026). */}
               <div className="flex flex-wrap items-stretch gap-2">
                 {([
                   ['Charged to operations', fmt(t.charged), 'text-slate-900', '='],
                   ['Our net', fmt(t.net), '', '+'],
                   ['Commission', fmt(t.commission), t.commission < 0 ? 'text-red-600' : 'text-sky-700', '+'],
-                  ['Aviation profit', signed(t.aviation), t.aviation < 0 ? 'text-red-600' : 'text-emerald-700', t.uncompared ? '+' : ''],
+                  ['Markup and refunds', signed(t.aviation), t.aviation < 0 ? 'text-red-600' : 'text-emerald-700', t.uncompared ? '+' : ''],
                   /* Their figure for lines with nothing of ours to set it
                      against yet: in what operations was charged, so said. */
                   ...(t.uncompared ? [['Not compared yet', fmt(t.uncompared), 'text-slate-500', ''] as const] : []),
@@ -296,11 +299,11 @@ export const PriceReview: React.FC<{
                 ))}
               </div>
               <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-0.5 text-mini text-slate-500">
-                <span>Aviation profit: markup <b data-copy={t.markup.toFixed(2)} className={`${COPY_ITEM} font-mono text-slate-700`}>{signed(t.markup)}</b></span>
+                <span>Markup <b data-copy={t.markup.toFixed(2)} className={`${COPY_ITEM} font-mono text-slate-700`}>{signed(t.markup)}</b></span>
                 <span>below the price <b data-copy={t.belowPrice.toFixed(2)} className={`${COPY_ITEM} font-mono ${t.belowPrice < 0 ? 'text-red-600' : 'text-slate-700'}`}>{signed(t.belowPrice)}</b></span>
                 <span>refunds <b data-copy={t.refunds.toFixed(2)} className={`${COPY_ITEM} font-mono ${t.refunds < 0 ? 'text-red-600' : 'text-slate-700'}`}>{signed(t.refunds)}</b></span>
                 <span className="text-slate-300">|</span>
-                <span>Our profit (commission + aviation) <b data-copy={t.profit.toFixed(2)} className={`${COPY_ITEM} font-mono ${t.profit < 0 ? 'text-red-600' : 'text-slate-800'}`}>{signed(t.profit)}</b></span>
+                <span className="text-slate-700">Aviation profit (commission + markup and refunds) <b data-copy={t.profit.toFixed(2)} className={`${COPY_ITEM} font-mono text-xs ${t.profit < 0 ? 'text-red-600' : 'text-emerald-700'}`}>{signed(t.profit)}</b></span>
               </div>
             </div>
           ))}
@@ -391,7 +394,7 @@ export const PriceReview: React.FC<{
                 <div className="overflow-auto max-h-[40vh]">
                   <table className={`w-full text-xs min-w-[720px] ${COPY_CELLS}`}>
                     <thead className="sticky top-0 bg-white"><tr className="text-micro uppercase text-slate-400 border-b border-slate-100">
-                      {['Request', 'Cur', 'Tickets', 'Charged', 'Our net', 'Commission', 'Aviation', 'Markup', 'Below price', 'Refunds', 'Profit', 'Below net'].map(h =>
+                      {['Request', 'Cur', 'Tickets', 'Charged', 'Our net', 'Commission', 'Markup and refunds', 'Markup', 'Below price', 'Refunds', 'Aviation profit', 'Below net'].map(h =>
                         <th key={h} className={`px-2 py-1.5 ${h === 'Request' || h === 'Cur' ? 'text-left' : 'text-right'}`}>{h}</th>)}
                     </tr></thead>
                     <tbody className="font-mono">
@@ -434,7 +437,7 @@ export const PriceReview: React.FC<{
                   <table className={`w-full text-xs min-w-[760px] ${COPY_CELLS}`}>
                     <thead className="sticky top-0 bg-white"><tr className="text-micro uppercase text-slate-400 border-b border-slate-100">
                       <th className="px-2 py-1.5 w-10">Done</th>
-                      {['Name', 'Cur', 'Tickets', 'Charged', 'Our net', 'Commission', 'Aviation', 'Not compared', 'Profit', ...(sarOn ? ['Charged in SAR'] : [])].map(h =>
+                      {['Name', 'Cur', 'Tickets', 'Charged', 'Our net', 'Commission', 'Markup and refunds', 'Not compared', 'Aviation profit', ...(sarOn ? ['Charged in SAR'] : [])].map(h =>
                         <th key={h} className={`px-2 py-1.5 ${h === 'Name' || h === 'Cur' ? 'text-left' : 'text-right'}`}>{h}</th>)}
                     </tr></thead>
                     <tbody className="font-mono">
@@ -488,7 +491,7 @@ export const PriceReview: React.FC<{
                   <th className="px-2 py-1.5 text-left">Ticket</th><th className="px-2 py-1.5 text-left">Request</th>
                   <th className="px-2 py-1.5 text-right">Price</th><th className="px-2 py-1.5 text-right">Commission</th>
                   <th className="px-2 py-1.5 text-right">Our net</th><th className="px-2 py-1.5 text-right">To operations</th>
-                  <th className="px-2 py-1.5 text-right" title="Aviation profit: given to operations less the ticket price">Aviation</th><th className="px-2 py-1.5 text-right" title="Commission + aviation">Profit</th>
+                  <th className="px-2 py-1.5 text-right" title="Given to operations less the ticket price; on a refund, what was kept">Markup and refunds</th><th className="px-2 py-1.5 text-right" title="Commission + markup and refunds">Aviation profit</th>
                   <th className="px-2 py-1.5 text-left">Result and reason</th>
                 </tr></thead>
                 <tbody>
@@ -550,7 +553,7 @@ export const PriceReview: React.FC<{
               </table>
             </div>
             <p className="text-mini text-slate-400">
-              Price = our net + the supplier's commission. Aviation profit = given to operations − price; profit = commission + aviation profit.
+              Price = our net + the supplier's commission. Markup = given to operations − price. Aviation profit = commission + markup and refunds, as on the Aviation profit page.
               A refund compares their Refund Amount with what the supplier gave us back. A difference of 1.00 or less is rounding.
               Their figures come from their sheet as last uploaded on the Airtable page. Before {PROFIT_FROM} their Net Cost was the cost: those
               tickets are added up but never asked about and never hold a file.

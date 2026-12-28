@@ -4,7 +4,7 @@
  *
  *   npx tsx scripts/test-aviation-profit.ts
  */
-import { aviationProfit, profitBy, type ProfitSheetRow } from '../src/core/helpers/aviationProfit';
+import { aviationProfit, type ProfitSheetRow } from '../src/core/helpers/aviationProfit';
 import type { Ticket } from '../src/types';
 
 let passed = 0, failed = 0;
@@ -50,13 +50,6 @@ check('a flydubai booking for two on two rows is one sale of ours (Y4TG8S)',
   [['COUNTED', 4000, 3920, 80]]);
 check('...and a sale of that booking two months earlier is not this one',
   run([fz({ net_cost: 700 })], [tk({ ticketNo: 'Y4TG8S', pnr: 'Y4TG8S', source: 'FlyDubai', amount: 635, date: '2026-09-05', reportName: 'FlyDubai' })]).map(x => x[0]), ['NOT_IN_BOOKS']);
-
-console.log('\n4. Added up');
-const lines = aviationProfit([row({}), row({ record_id: 'r2', serials: ['5513727401'], team_member: 'Salma Adel', net_cost: 500, currency: 'SAR' })],
-  [tk({}), tk({ ticketNo: '5513727401', amount: 450, currency: 'SAR' })]);
-const by = profitBy(lines, l => l.member);
-check('by member, each in its own currency', by.map(t => [t.key, t.profit]), [['Kerolos Rrad', { AED: 100 }], ['Salma Adel', { SAR: 50 }]]);
-check('...and in riyals for the total', profitBy(lines, () => 'all')[0].inSar, 152.11);
 
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed === 0 ? 0 : 1);

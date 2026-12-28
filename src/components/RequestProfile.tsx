@@ -163,7 +163,8 @@ export const RequestProfile: React.FC<Props> = ({ reqNum, tickets, exchanges, vo
     ? priceReview(sheetRows, tickets, { voided: voidedNos ?? [], requests: [withoutAvMark(reqNum)], wholeFile: true }) : null,
     [sheetRows, tickets, voidedNos, reqNum]);
   /* Read off the price review: charged is their sheet's, aviation is
-     charged less our price, in the currency their sheet charged in. */
+     charged less our price, in the currency their sheet charged in. The
+     profit is that with the commission, as on the Aviation profit page. */
   const fileTotals = useMemo(() => priceTotals(priceLines ?? [], false), [priceLines]);
   /* The file's ticket list, as the search shows it: laid beside the review. */
   const books = useMemo(() => {
@@ -173,6 +174,11 @@ export const RequestProfile: React.FC<Props> = ({ reqNum, tickets, exchanges, vo
   const aviation = useMemo(() => {
     const m: Money = {};
     for (const t of fileTotals) add(m, t.currency, t.aviation);
+    return m;
+  }, [fileTotals]);
+  const profit = useMemo(() => {
+    const m: Money = {};
+    for (const t of fileTotals) add(m, t.currency, t.profit);
     return m;
   }, [fileTotals]);
   const sarSwitch = useSarTotal();
@@ -332,7 +338,7 @@ export const RequestProfile: React.FC<Props> = ({ reqNum, tickets, exchanges, vo
                 </div>
               )}
 
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 text-center">
                 <Tile label="Tickets" value={r.issues.length} />
                 <Tile label="Refunds" value={r.refunds.length}
                       tone={r.refunds.length ? 'text-emerald-600' : undefined} />
@@ -340,9 +346,10 @@ export const RequestProfile: React.FC<Props> = ({ reqNum, tickets, exchanges, vo
                 <Tile label="Refunded" value={show(r.refunded)}
                       tone={r.refunds.length ? 'text-emerald-600' : undefined} />
                 <Tile label="Net" value={show(r.net)} tone="text-slate-900" />
-                <Tile label="Commission" value={show(r.commission)} tone="text-sky-700" />
-                <Tile label="Aviation profit" value={recent && !priceLines && !priceErr ? '…' : show(aviation)} tone="text-emerald-700" />
                 <Tile label="Charged to operations (their sheet)" value={recent && !priceLines && !priceErr ? '…' : show(charged)} tone="text-slate-900" />
+                <Tile label="Commission" value={show(r.commission)} tone="text-sky-700" />
+                <Tile label="Markup and refunds" value={recent && !priceLines && !priceErr ? '…' : show(aviation)} tone="text-slate-900" />
+                <Tile label="Aviation profit" value={recent && !priceLines && !priceErr ? '…' : show(profit)} tone="text-emerald-700" />
               </div>
               {/* Riyals and dirhams as one riyal figure, beside the above - when asked. */}
               <div className="-mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
@@ -351,8 +358,8 @@ export const RequestProfile: React.FC<Props> = ({ reqNum, tickets, exchanges, vo
                   Total in SAR (AED × {AED_TO_SAR})
                 </label>
                 {sarOn && (() => {
-                  const parts = [['Net', inSar(r.net)], ['Commission', inSar(r.commission)], ['Aviation profit', inSar(aviation)],
-                    ['Charged to operations', inSar(charged)]] as const;
+                  const parts = [['Net', inSar(r.net)], ['Charged to operations', inSar(charged)], ['Commission', inSar(r.commission)],
+                    ['Markup and refunds', inSar(aviation)], ['Aviation profit', inSar(profit)]] as const;
                   const left = [...new Set(parts.flatMap(([, v]) => v.left))];
                   return (<>
                     {parts.map(([label, v]) => (
@@ -367,8 +374,8 @@ export const RequestProfile: React.FC<Props> = ({ reqNum, tickets, exchanges, vo
               </div>
               <p className="text-mini text-slate-400 -mt-2">
                 Net and commission are every row of ours. Charged to operations is their sheet: Net Cost less Refund Amount, for the
-                tickets matched to ours. Aviation profit is charged less our price (net + commission), ticket by ticket below,
-                plus refunds marked AV. Before {PROFIT_FROM} their Net Cost was the cost, so a difference then is how they wrote it.
+                tickets matched to ours. Markup and refunds is charged less our price (net + commission), ticket by ticket below,
+                plus refunds marked AV. Aviation profit is that and the commission of the same tickets. Before {PROFIT_FROM} their Net Cost was the cost, so a difference then is how they wrote it.
               </p>
 
               {recent && (
