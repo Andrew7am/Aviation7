@@ -910,7 +910,6 @@ export const TeamSheetCheck: React.FC<Props> = ({
         requests: mode === 'request' ? reviewing : declared, wholeFile: mode === 'request' })
     : null), [report, profitRows, tickets, fromDate, toDate, voids, mode, reviewing, declared]);
   const explainedByKey = useMemo(() => new Map(explanations.map(e => [e.findingKey, e])), [explanations]);
-  /** A ticket given below our net, or a refund above ours, with no reason: the file waits. */
   /* One request: its ticket list in ours, to lay the review beside. */
   const priceBooks = useMemo(() => {
     if (mode !== 'request' || !reviewing.length) return null;
@@ -1187,7 +1186,7 @@ export const TeamSheetCheck: React.FC<Props> = ({
   );
   const priceNote = priceHold.length > 0 && (
     <>{' '}<b>{priceHold.length} {priceHold.length === 1 ? 'price is' : 'prices are'} below our net with no reason</b>
-      {' '}- write why under Prices below.</>
+      {' '}- see Prices below.</>
   );
   const conjunctions = report?.docTypes.tickets.conjunctions?.length ?? 0;
 
@@ -1470,8 +1469,8 @@ export const TeamSheetCheck: React.FC<Props> = ({
               <span className="text-xs text-amber-900">
                 <b>The counts agree.</b>{' '}
                 {priceLines === null
-                  ? (priceErr ? <>{priceErr} The prices have to be checked before this sheet is closed.</> : <>Checking the prices…</>)
-                  : <>Not ready to close:{priceNote}</>}
+                  ? (priceErr ? <>{priceErr}</> : <>Checking the prices…</>)
+                  : priceNote}
               </span>
             </div>
           ) : report.clean && !report.unaccounted.length ? (

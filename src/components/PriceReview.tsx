@@ -61,7 +61,7 @@ export const reasonFor = (l: PriceLine, byKey: Map<string, Explanation>) => {
   const e = byKey.get(l.key);
   return e && e.fingerprint === l.fingerprint ? e : null;
 };
-/** Lines that keep the file from closing: a loss with no reason. */
+/** A loss with no reason written: shown before the file is closed. */
 export const priceBlockers = (lines: PriceLine[], byKey: Map<string, Explanation>) =>
   lines.filter(l => blocksClosing(l) && !reasonFor(l, byKey));
 
@@ -233,7 +233,7 @@ export const PriceReview: React.FC<{
         <span className={`text-xs font-bold ${blockers.length ? 'text-red-600' : 'text-emerald-600'}`}>
           {lines === null ? '' : blockers.length
             ? `${blockers.length} below our net with no reason`
-            : toExplain.length ? `${toExplain.length} to explain, none holding the file` : 'nothing to explain'}
+            : toExplain.length ? `${toExplain.length} to explain, no loss without a reason` : 'nothing to explain'}
         </span>
         <label className="ml-auto flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer"
           title={`Riyals and dirhams added up in riyals, at ${AED_TO_SAR} a dirham (a dollar as dirhams first: ${USD_TO_AED}), beside each currency's own figures`}>
@@ -509,7 +509,7 @@ export const PriceReview: React.FC<{
                           )}
                           {needs && !reason && onReason && (
                             <div className="mt-1 flex gap-1.5">
-                              <input value={draft[l.key] ?? old?.note ?? ''} placeholder={blocks ? 'Why? Needed to close' : 'Why?'}
+                              <input value={draft[l.key] ?? old?.note ?? ''} placeholder="Why?"
                                 aria-label={`Reason for ${l.docs[0] ?? l.key}`}
                                 onChange={e => setDraft(d => ({ ...d, [l.key]: e.target.value }))}
                                 onKeyDown={e => { if (e.key === 'Enter') void save(l, draft[l.key] ?? old?.note ?? ''); }}

@@ -13,6 +13,11 @@
  * both sides. That one is on the file, so it is asked when a close would leave
  * the file with nothing open. UAEVP858 stood at 80 tickets against their 20,
  * and one reason typed against a price would have closed it.
+ *
+ * Neither stops the admin (28 Dec 2026, the same day): "I want to close without
+ * a reason; if I want to change something I will". What differs is shown, OK
+ * closes, and the log keeps what was shown. An account that closes for its own
+ * office still writes the reason.
  */
 import type { Ticket } from '../../types';
 import type { TeamSheetRow } from '../parsers/teamSheet';
@@ -44,13 +49,12 @@ export function heldByPrice(
       && l.docs.some(d => docs.has(`${ticketMatchKey(d)}|${l.kind}`)));
 }
 
-/** What the person is told: which tickets, and where the reason is written. */
+/** What the person is told: which tickets, and both figures. */
 export function holdMessage(lines: PriceLine[]): string {
   const f = (n: number | null) => (n == null ? '-' : n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
-  return `Not closed: ${lines.length} price${lines.length === 1 ? ' is' : 's are'} below our net with no reason written.\n\n`
+  return `${lines.length} price${lines.length === 1 ? ' is' : 's are'} below our net with no reason written.\n\n`
     + lines.slice(0, 8).map(l => `${l.req}  ${l.docs.slice(0, 2).join(' / ')}  charged ${f(l.toOps)}, ours ${f(l.net)} ${l.currency}`).join('\n')
-    + (lines.length > 8 ? `\n… and ${lines.length - 8} more` : '')
-    + '\n\nWrite the reason in Team Sheet Check (type the request number), then close.';
+    + (lines.length > 8 ? `\n… and ${lines.length - 8} more` : '');
 }
 
 const isOpen = (t: Ticket) => !t.closed && (t.status || '').toUpperCase() !== 'FUND';
@@ -119,4 +123,29 @@ export function countMessage(held: CountHold[]): string {
     }),
   ].join('\n')).join('\n\n')
     + (held.length > 5 ? `\n\n… and ${held.length - 5} more requests` : '');
+}
+
+/** The browser's own boxes, or a test's. */
+export interface Boxes { confirm(m: string): boolean; prompt(m: string): string | null; alert(m: string): void }
+
+/**
+ * Asks about what differs, and answers with what the log keeps - '' when there
+ * was nothing to ask, null when the tickets stay open.
+ *
+ * The counts first: a file not moved on their sheet reads as a price too low.
+ * `mustExplain` is the office account: a price needs its reason written in the
+ * Team Sheet Check, a count needs one typed here. The admin only presses OK.
+ */
+export function askToClose(counts: CountHold[], prices: PriceLine[], mustExplain: boolean, box: Boxes): string | null {
+  if (!counts.length && !prices.length) return '';
+  const message = [counts.length ? countMessage(counts) : '', prices.length ? holdMessage(prices) : ''].filter(Boolean).join('\n\n');
+  const note = ' - ' + [counts.length ? `counts differ (${counts.map(h => h.req).join(', ')})` : '',
+    prices.length ? `${prices.length} below our net with no reason` : ''].filter(Boolean).join(', ');
+  if (!mustExplain) return box.confirm(`${message}\n\nClose anyway?`) ? note : null;
+  if (prices.length) {
+    box.alert(`Not closed.\n\n${message}\n\nWrite the reason in Team Sheet Check (type the request number), then close.`);
+    return null;
+  }
+  const why = box.prompt(`${message}\n\nNot closed. To close it as it is, write why:`)?.trim();
+  return why ? `${note}: ${why}` : null;
 }

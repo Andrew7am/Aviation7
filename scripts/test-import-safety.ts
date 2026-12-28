@@ -2,7 +2,7 @@
 import { detectDuplicates, detectDuplicatesAgainstExisting, mergeImported } from '../src/core/ImportEngine';
 import { splitTopUps } from '../src/core/helpers/topUpsHeld';
 import { heldUnderPnr } from '../src/core/helpers/heldUnderPnr';
-import { countMessage, heldByCount, heldByPrice, requestsFinished, requestsToCheck } from '../src/core/helpers/closingHold';
+import { askToClose, countMessage, heldByCount, heldByPrice, requestsFinished, requestsToCheck } from '../src/core/helpers/closingHold';
 import { parseTeamSheet } from '../src/core/parsers/teamSheet';
 import { undoableAction } from '../src/core/helpers/undoableAction';
 import { balanceOverRange } from '../src/core/helpers/statementMath';
@@ -85,6 +85,7 @@ console.log('\nBalance Range and Vendor Credit are one wallet');
 }
 
 console.log('\nClosing a ticket priced below our net');
+let priced: ReturnType<typeof heldByPrice> = [];
 {
   const ours = T({ ticketNo: '5513900001', amount: 1000, commission: 50, totalDoc: 1050, date: '2026-12-01', reqNum: 'KSAML9' });
   const other = T({ ticketNo: '5513900002', amount: 500, totalDoc: 500, date: '2026-12-01', reqNum: 'KSAML9' });
@@ -94,9 +95,10 @@ console.log('\nClosing a ticket priced below our net');
   const book = [ours, other];
   const hold = (ids: string[], why: any[] = []) => heldByPrice(ids, book, sheet, why, [], requestsToCheck(ids, book));
   const h = hold([ours.id]);
-  check('waits for a reason', h.map(l => l.docs), [['5513900001']]);
+  priced = h;
+  check('is shown before closing', h.map(l => l.docs), [['5513900001']]);
   check('its neighbour closes by itself', hold([other.id]).length, 0);
-  check('a reason written at these figures lets it close', hold([ours.id], [{ findingKey: h[0].key, fingerprint: h[0].fingerprint }]).length, 0);
+  check('a reason written at these figures settles it', hold([ours.id], [{ findingKey: h[0].key, fingerprint: h[0].fingerprint }]).length, 0);
   check('...but not one written at other figures', hold([ours.id], [{ findingKey: h[0].key, fingerprint: 'older' }]).length, 1);
   check('reopening, or a ticket already closed, asks nothing', requestsToCheck([ours.id], [{ ...ours, closed: true }]), []);
 }
@@ -115,6 +117,18 @@ console.log('\nClosing a file whose counts are not theirs');
   const moved = held([['5513900011', 'Issued', '1000', '', 'KSAML8'], ...full.slice(1)]);
   check('a ticket they file under another request holds it, the counts agreeing', moved.map(h => [h.off.length, h.misfiled]), [[0, [{ ticket: '5513900011', ours: 'KSAML9', theirs: 'KSAML8' }]]]);
   check('...and the message says where it is', countMessage(moved).includes('1 ticket ours under KSAML9, theirs under KSAML8: 5513900011'), true);
+  /* What comes back, and which boxes were opened on the way. */
+  const ask = (counts: typeof moved, prices: typeof priced, office: boolean, answer: boolean | string | null) => {
+    const seen: string[] = [], text: string[] = [], box = (kind: string) => (m: string) => { seen.push(kind); text.push(m); return answer as any; };
+    return { note: askToClose(counts, prices, office, { confirm: box('confirm'), prompt: box('prompt'), alert: box('alert') }), seen, text: text.join() };
+  };
+  const ok = ask(moved, priced, false, true);
+  check('the admin closes over both with OK, nothing to write', [ok.seen, ok.note], [['confirm'], ' - counts differ (KSAML9), 1 below our net with no reason']);
+  check('...having been shown both, the counts first', ok.text.includes('theirs under KSAML8') && ok.text.indexOf('theirs under KSAML8') < ok.text.indexOf('below our net'), true);
+  check('...prices alone the same, and Cancel leaves it open', [ask([], priced, false, true).note, ask([], priced, false, false).note], [' - 1 below our net with no reason', null]);
+  check('nothing differs: closed without a word', [ask([], [], false, false), ask([], [], true, null)].map(a => [a.note, a.seen]), [['', []], ['', []]]);
+  check('an office account still needs its price reason', [ask(moved, priced, true, 'x')].map(a => [a.note, a.seen]), [[null, ['alert']]]);
+  check('...and writes why the counts differ', [ask(moved, [], true, 'moved later').note, ask(moved, [], true, ' ').note, ask(moved, [], true, null).note], [' - counts differ (KSAML9): moved later', null, null]);
   check('a file on no sheet of theirs is said to be', held([['5513900099', 'Issued', '1', '', 'KSAML99']]).map(h => h.notOnSheet), [true]);
   check('a label of ours is not a request, and is not asked about', held([], 'OFFICEEXPENSE', [book('5513900013', { reqNum: 'OFFICE EXPENSE' })]), []);
   check('asked only when the close finishes the file', [requestsFinished([a.id], [a, b, back]), requestsFinished([a.id, b.id, back.id], [a, b, back])], [[], ['KSAML9']]);

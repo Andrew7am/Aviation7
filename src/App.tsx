@@ -95,7 +95,7 @@ import { planSheetAdd, waitingReasons, neverByHand } from './core/helpers/addFro
 import type { Finding } from './core/helpers/teamSheetCompare';
 import { TicketService } from './services/TicketService';
 import { TeamSheetMemoryService } from './services/TeamSheetMemoryService';
-import { countMessage, heldByCount, heldByPrice, holdMessage, requestsFinished, requestsToCheck } from './core/helpers/closingHold';
+import { askToClose, heldByCount, heldByPrice, requestsFinished, requestsToCheck } from './core/helpers/closingHold';
 import { sheetForClosing } from './services/closingSheet';
 import type { InvoiceConfirmed } from './core/ImportEngine';
 import { EMIRATES_IATA, limitUse, limitWeek, localDate, type SheetRow } from './core/helpers/airlineLimit';
@@ -654,14 +654,15 @@ function MainApp({ user, role }: { user: User; role: Role }) {
     importSvc.audit('EDIT_TICKET', id, `Edited: ${summary}`);
   };
   /**
-   * May these be closed? Not while one is priced below our net with no reason
-   * written - the rule the Team Sheet Check keeps, kept here too. And when it
-   * would finish the file, not while its tickets, refunds, EMDs and voids
-   * differ from their sheet's, unless the person says why; that goes in the log.
+   * May these be closed? Shown first: prices below our net with no reason
+   * written and, when it would finish the file, tickets, refunds, EMDs and voids
+   * that differ from their sheet's. The admin closes over them with OK, nothing
+   * to write (the user, 28 Dec 2026). `mustExplain` is for an account closing its
+   * own office's files: a price needs its reason first, a count needs one typed.
    *
    * null is no. Anything else is yes, and what to add to the log.
    */
-  const mayClose = async (ids: string[]): Promise<string | null> => {
+  const mayClose = async (ids: string[], mustExplain = false): Promise<string | null> => {
     const reqs = requestsToCheck(ids, tickets);
     if (!reqs.length) return '';
     try {
@@ -675,16 +676,14 @@ function MainApp({ user, role }: { user: User; role: Role }) {
         chains: exchanges, explanations: reasons, sheetStart: theirs.sheetStart }) : [];
       const rows = [...new Map(sheets.flat().map(r => [r.record_id, r])).values()];
       const hold = heldByPrice(ids, tickets, rows, reasons, voidNos, reqs);
-      // The counts first: a file not moved on their sheet reads as a price too low.
-      if (hold.length) { alert([counts.length ? countMessage(counts) : '', holdMessage(hold)].filter(Boolean).join('\n\n')); return null; }
-      if (!counts.length) return '';
-      const why = window.prompt(`${countMessage(counts)}\n\nNot closed. To close it as it is, write why:`)?.trim();
-      return why ? ` - counts differ (${counts.map(h => h.req).join(', ')}): ${why}` : null;
+      return askToClose(counts, hold, mustExplain, window);
     } catch (e) {
       console.error(e);
-      alert(`Not closed: the prices and counts could not be checked (${e instanceof Error ? e.message : String(e)}). Try again.`);
+      const failed = `The prices and counts could not be checked (${e instanceof Error ? e.message : String(e)}).`;
+      if (!mustExplain) return window.confirm(`${failed}\n\nClose anyway?`) ? ' - not checked against their sheet' : null;
+      alert(`Not closed. ${failed} Try again.`);
+      return null;
     }
-    return null;
   };
   const handleUpdateClosed     = async (id: string, closed: boolean) => {
     const note = closed ? await mayClose([id]) : '';
@@ -741,7 +740,7 @@ function MainApp({ user, role }: { user: User; role: Role }) {
     const byId = new Map(tickets.map(t => [t.id, t]));
     const mine = ids.filter(id => { const t = byId.get(id); return !!t && canClose(t); });
     if (!mine.length) { alert(`Only the ${officeLabel} office's tickets can be closed or reopened from this account.`); return; }
-    const note = closed ? await mayClose(mine) : '';
+    const note = closed ? await mayClose(mine, true) : '';
     if (note === null) return;
     try {
       const moved = await setClosedByOffice(mine, closed);
