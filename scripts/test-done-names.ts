@@ -48,5 +48,13 @@ check('the rows with no name can be ticked too', doneState(withMark({}, lk, loos
 check('what is kept is read back or left out, never an error', [readMarks(null, now), readMarks('{broken', now), readMarks('[1]', now), readMarks('{"a":1,"b":null}', now)], [{}, {}, {}, {}]);
 check(`a tick is dropped after ${KEPT_DAYS} days`, Object.keys(readMarks(JSON.stringify(marks), new Date(now.getTime() + (KEPT_DAYS + 1) * 86_400_000))).length, 0);
 
+/* The price review: a name is checked against what it was charged and what it cost us. */
+const at = (total: number, net: number) => [{ currency: 'AED', tickets: 1, total, net }];
+const pk = doneKeys({ key: 'k', name: 'Jane Bishop', alsoWritten: [] }, [{ names: ['k'], req: 'KSAML1' }], 'KSAML1');
+const pm = withMark({}, pk, at(1000, 900), true, now);
+check('on the price review the same figures are done', doneState(readMarks(JSON.stringify(pm), now), pk, at(1000, 900)).done, true);
+check('a cost of ours that moved brings the name back, with what it was', doneState(pm, pk, at(1000, 950)), { done: false, was: at(1000, 900) });
+check('so does what they charged', doneState(pm, pk, at(1100, 900)).done, false);
+
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);

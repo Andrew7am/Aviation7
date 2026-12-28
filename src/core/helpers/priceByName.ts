@@ -162,6 +162,8 @@ export interface NameTotal extends PriceTotal {
   name: string;
   /** The other ways the file wrote the same person. */
   alsoWritten: string[];
+  /** The requests this person's lines are on. */
+  reqs: string[];
 }
 
 /**
@@ -241,6 +243,8 @@ export function priceByName(lines: PriceLine[], sheet: ProfitSheetRow[], tickets
   };
 
   const shares: PriceLine[] = [];
+  /** What each share's line is on, before its request gives way to the name. */
+  const onReq = new Map<PriceLine, string>();
   for (const l of lines) {
     /* Who this line is for, and what part of it each one carries. */
     const parts: { key: string; weight: number }[] = [];
@@ -266,19 +270,26 @@ export function priceByName(lines: PriceLine[], sheet: ProfitSheetRow[], tickets
     const merged = new Map<string, number>();
     for (const p of parts) merged.set(p.key, (merged.get(p.key) ?? 0) + p.weight);
     const docsEach = merged.size > 1 && l.docs.length === merged.size;
-    [...merged].forEach(([key, w], i) => shares.push({
-      ...l, req: key,
-      docs: docsEach ? [l.docs[i]] : l.docs,
-      toOps: l.toOps * w, price: scale(l.price, w), commission: scale(l.commission, w),
-      net: scale(l.net, w), markup: scale(l.markup, w), profit: scale(l.profit, w),
-    }));
+    [...merged].forEach(([key, w], i) => {
+      const share = {
+        ...l, req: key,
+        docs: docsEach ? [l.docs[i]] : l.docs,
+        toOps: l.toOps * w, price: scale(l.price, w), commission: scale(l.commission, w),
+        net: scale(l.net, w), markup: scale(l.markup, w), profit: scale(l.profit, w),
+      };
+      shares.push(share); onReq.set(share, l.req);
+    });
   }
 
   const { rootOf, shownAs } = groupPeople(spellings, samePeople);
-  for (const s of shares) s.req = s.req === NO_NAME ? NO_NAME : rootOf(s.req);
+  const reqsOf = new Map<string, Set<string>>();
+  for (const s of shares) {
+    s.req = s.req === NO_NAME ? NO_NAME : rootOf(s.req);
+    reqsOf.set(s.req, (reqsOf.get(s.req) ?? new Set()).add(onReq.get(s)!));
+  }
 
   return priceTotals(shares, true)
-    .map(t => ({ ...t, ...(t.req === NO_NAME ? { name: NO_NAME, alsoWritten: [] } : shownAs(t.req)) }))
+    .map(t => ({ ...t, reqs: [...reqsOf.get(t.req)!].sort(), ...(t.req === NO_NAME ? { name: NO_NAME, alsoWritten: [] } : shownAs(t.req)) }))
     .sort((a, b) => (a.req === NO_NAME ? 1 : 0) - (b.req === NO_NAME ? 1 : 0) || a.name.localeCompare(b.name) || a.currency.localeCompare(b.currency));
 }
 

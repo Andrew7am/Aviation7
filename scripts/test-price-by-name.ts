@@ -56,6 +56,8 @@ console.log('\n3. One person written several ways is one name');
   const lines = ['r1', 'r2', 'r3', 'r4', 'r5'].map((r, i) => sale([r], 'SAR', [500, 129, 300, 10, 700][i], [480, 129, 290, 10, 650][i], 0));
   const by = priceByName(lines, sheet);
   check('three people', by.map(n => n.name), ['ABDULRHMAN ABDULLAH R ALAMRI', 'DERK ALEXANDER WILLEMS', 'HUGO BERTHELSEN']);
+  const two = priceByName([sale(['r1'], 'SAR', 500, 480, 0), sale(['r2'], 'SAR', 129, 129, 0, { req: 'KSAFM2' }), sale(['r5'], 'SAR', 700, 650, 0)], sheet);
+  check('each person knows the requests they are on', two.map(n => n.reqs), [['KSAFM2', 'KSAML1'], ['KSAML1']]);
   check('Derk with both spellings', by.find(n => n.name.startsWith('DERK'))!.charged, 629);
   check('Alamri with both spellings', by.find(n => n.name.endsWith('ALAMRI'))!.charged, 310);
   check('the other spellings are listed', by.find(n => n.name.startsWith('DERK'))!.alsoWritten, ['Derkalexander']);

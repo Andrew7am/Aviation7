@@ -12,7 +12,8 @@
  *
  * Pure. Where the ticks are kept is the page's business.
  */
-export interface DoneTotal { currency: string; tickets: number; total: number }
+/** `net`: what it cost us, on the price review, where a name is checked against both. */
+export interface DoneTotal { currency: string; tickets: number; total: number; net?: number }
 export interface DoneMark { at: string; totals: DoneTotal[] }
 export type DoneMarks = Record<string, DoneMark>;
 interface Person { key: string; name: string; alsoWritten: string[]; totals: DoneTotal[] }
@@ -38,7 +39,8 @@ export function doneKeys(p: Pick<Person, 'key' | 'name' | 'alsoWritten'>, rows: 
 }
 
 const alike = (a: DoneTotal[], b: DoneTotal[]) => a.length === b.length
-  && a.every(x => b.some(y => y.currency === x.currency && y.tickets === x.tickets && Math.abs(y.total - x.total) < SAME));
+  && a.every(x => b.some(y => y.currency === x.currency && y.tickets === x.tickets && Math.abs(y.total - x.total) < SAME
+    && Math.abs((y.net ?? 0) - (x.net ?? 0)) < SAME));
 
 /** Done, or done at a figure that has changed since (`was`), or neither. */
 export function doneState(marks: DoneMarks, keys: string[], totals: DoneTotal[]): { done: boolean; was?: DoneTotal[] } {
@@ -50,7 +52,7 @@ export function doneState(marks: DoneMarks, keys: string[], totals: DoneTotal[])
 export function withMark(marks: DoneMarks, keys: string[], totals: DoneTotal[], done: boolean, now: Date): DoneMarks {
   const out = { ...marks };
   for (const k of keys) {
-    if (done) out[k] = { at: now.toISOString(), totals: totals.map(({ currency, tickets, total }) => ({ currency, tickets, total })) };
+    if (done) out[k] = { at: now.toISOString(), totals: totals.map(({ currency, tickets, total, net }) => ({ currency, tickets, total, ...(net == null ? {} : { net }) })) };
     else delete out[k];
   }
   return out;

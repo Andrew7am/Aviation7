@@ -15,6 +15,8 @@ import { AppSettingsService } from '../services/AppSettingsService';
 import { reqTokensOf } from '../core/helpers/reqTokens';
 import { cellText } from '../utils/clipboard';
 import { COPY_CELLS, COPY_ITEM, useCellCopy } from './ui/CellCopy';
+import { doneKeys, doneState, type DoneTotal } from '../core/helpers/doneNames';
+import { DoneTick, useDoneMarks } from './ui/DoneTick';
 
 /**
  * The file's prices, under its counts: what operations was given against
@@ -122,6 +124,17 @@ export const PriceReview: React.FC<{
     for (const n of byName) m.set(n.req, [...(m.get(n.req) ?? []), n]);
     return [...m.values()];
   }, [byName]);
+  /* Going down the names, the ones finished with are ticked and fade (the
+     user, 28 Dec 2026), as on the operations page. One whose figures move
+     after that comes back unticked. */
+  const { marks, mark } = useDoneMarks('priceDone');
+  const ticks = useMemo(() => new Map(people.map(p => {
+    const { req: key, name, alsoWritten } = p[0];
+    const keys = doneKeys({ key, name, alsoWritten }, p.flatMap(n => n.reqs.map(req => ({ names: [key], req }))), scope);
+    const totals: DoneTotal[] = p.map(n => ({ currency: n.currency, tickets: n.tickets, total: n.charged, net: n.net }));
+    return [key, { keys, totals, ...doneState(marks, keys, totals) }];
+  })), [people, marks, scope]);
+  const doneCount = [...ticks.values()].filter(t => t.done).length;
   const [namesOpen, setNamesOpen] = useState(false);
   const [nameFilter, setNameFilter] = useState('');
   const counts = useMemo(() => {
@@ -409,6 +422,7 @@ export const PriceReview: React.FC<{
                 {namesOpen ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
                 Name by name ({people.filter(p => p[0].req !== NO_NAME).length})
                 <span className="normal-case font-normal text-slate-400">· what each passenger was charged, riyals and dirhams apart</span>
+                <span role="status" className="ml-auto normal-case text-xs font-medium text-slate-600 tabular-nums whitespace-nowrap">{doneCount} done · {people.length - doneCount} left</span>
               </button>
               {namesOpen && (<>
                 <div className="px-3 pb-2">
@@ -419,6 +433,7 @@ export const PriceReview: React.FC<{
                 <div className="overflow-auto max-h-[50vh]">
                   <table className={`w-full text-xs min-w-[760px] ${COPY_CELLS}`}>
                     <thead className="sticky top-0 bg-white"><tr className="text-micro uppercase text-slate-400 border-b border-slate-100">
+                      <th className="px-2 py-1.5 w-10">Done</th>
                       {['Name', 'Cur', 'Tickets', 'Charged', 'Our net', 'Commission', 'Aviation', 'Not compared', 'Profit', ...(sarOn ? ['Charged in SAR'] : [])].map(h =>
                         <th key={h} className={`px-2 py-1.5 ${h === 'Name' || h === 'Cur' ? 'text-left' : 'text-right'}`}>{h}</th>)}
                     </tr></thead>
@@ -426,20 +441,24 @@ export const PriceReview: React.FC<{
                       {people.filter(p => !nameFilter.trim() || [p[0].name, ...p[0].alsoWritten].some(n => n.toLowerCase().includes(nameFilter.trim().toLowerCase())))
                         .map(p => {
                           const both = inSar(Object.fromEntries(p.map(n => [n.currency, n.charged])));
+                          const { done, was, keys, totals: at } = ticks.get(p[0].req)!;
+                          const tone = (t: string) => (done ? 'text-slate-400' : t);
                           return p.map((n, i) => (
-                            <tr key={n.req + n.currency} className={`${i === p.length - 1 ? 'border-b border-slate-100' : ''}`}>
-                              <td data-copy={i === 0 ? n.name : ''} className="px-2 py-1 font-sans font-bold text-slate-800 align-top"
+                            <tr key={n.req + n.currency} className={`${i === p.length - 1 ? 'border-b border-slate-100' : ''} ${done ? 'bg-slate-50 text-slate-400' : ''}`}>
+                              <td data-nocopy className="p-0 align-top">{i === 0 && <DoneTick done={done} name={n.name} onTick={() => void mark(keys, at, !done)} className="px-2 py-1" />}</td>
+                              <td data-copy={i === 0 ? n.name : ''} className={`px-2 py-1 font-sans font-bold align-top ${tone('text-slate-800')}`}
                                 title={n.alsoWritten.length ? `Also written as: ${n.alsoWritten.join(' · ')}` : undefined}>
-                                {i === 0 ? <>{n.name}{n.alsoWritten.length > 0 && <span className="ml-1 font-normal text-slate-400">+{n.alsoWritten.length} spelling{n.alsoWritten.length === 1 ? '' : 's'}</span>}</> : ''}
+                                {i === 0 ? <>{n.name}{n.alsoWritten.length > 0 && <span className="ml-1 font-normal text-slate-400">+{n.alsoWritten.length} spelling{n.alsoWritten.length === 1 ? '' : 's'}</span>}
+                                  {was && <span className="block font-normal text-amber-700">Changed since you marked it done: it was {was.map(w => `${fmt(w.total)} ${w.currency}, our net ${fmt(w.net)}, on ${w.tickets} ticket${w.tickets === 1 ? '' : 's'}`).join(' + ')}</span>}</> : ''}
                               </td>
                               <td className="px-2 py-1">{n.currency}</td>
                               <td className="px-2 py-1 text-right">{n.tickets || '—'}</td>
-                              <td className="px-2 py-1 text-right font-bold text-slate-900">{fmt(n.charged)}</td>
+                              <td className={`px-2 py-1 text-right font-bold ${tone('text-slate-900')}`}>{fmt(n.charged)}</td>
                               <td className="px-2 py-1 text-right">{fmt(n.net)}</td>
                               <td className="px-2 py-1 text-right">{fmt(n.commission)}</td>
-                              <td className={`px-2 py-1 text-right font-bold ${n.aviation < 0 ? 'text-red-600' : 'text-emerald-700'}`}>{signed(n.aviation)}</td>
-                              <td className="px-2 py-1 text-right text-slate-500">{n.uncompared ? fmt(n.uncompared) : '—'}</td>
-                              <td className={`px-2 py-1 text-right ${n.profit < 0 ? 'text-red-600' : ''}`}>{signed(n.profit)}</td>
+                              <td className={`px-2 py-1 text-right font-bold ${tone(n.aviation < 0 ? 'text-red-600' : 'text-emerald-700')}`}>{signed(n.aviation)}</td>
+                              <td className={`px-2 py-1 text-right ${tone('text-slate-500')}`}>{n.uncompared ? fmt(n.uncompared) : '—'}</td>
+                              <td className={`px-2 py-1 text-right ${tone(n.profit < 0 ? 'text-red-600' : '')}`}>{signed(n.profit)}</td>
                               {sarOn && <td data-copy={i === 0 ? both.sar.toFixed(2) : ''} className="px-2 py-1 text-right align-top">{i === 0 ? <>{fmt(both.sar)}{both.left.length ? <span className="text-amber-700"> +{both.left.join(', ')}</span> : null}</> : ''}</td>}
                             </tr>
                           ));
@@ -450,6 +469,7 @@ export const PriceReview: React.FC<{
                 <p className="px-3 py-1.5 text-mini text-slate-400 border-t border-slate-100">
                   The name is the one on their sheet (else the passenger on our ticket). One row naming several passengers is split evenly;
                   the same person written several ways is put together under the fullest spelling. Added up, the names give the totals above.
+                  Tick a name when you have checked it: it comes back by itself if its figures change. Your ticks are kept on this computer, for your account.
                 </p>
               </>)}
             </div>

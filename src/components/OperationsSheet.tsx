@@ -5,7 +5,8 @@ import { supabase, logout } from '../utils/supabase';
 import { matchesSearch } from '../core/helpers/ticketIdentity';
 import type { OpsName, OpsTotal, Withheld } from '../core/helpers/operationsSheet';
 import type { FileProblemCount, FileProblemKind } from '../core/helpers/opsFileCheck';
-import { doneKeys, doneState, readMarks, withMark, type DoneMarks } from '../core/helpers/doneNames';
+import { doneKeys, doneState } from '../core/helpers/doneNames';
+import { DoneTick, useDoneMarks } from './ui/DoneTick';
 import { AED_TO_SAR, useSarTotal } from '../core/helpers/sarTotal';
 import type { OpsAnswer } from '../server/operationsCheck';
 
@@ -36,10 +37,6 @@ async function check(csv: string, fileName: string): Promise<OpsAnswer> {
   if (!r.ok) throw new Error(j.error || `The check could not be run (${r.status}).`);
   return j;
 }
-
-/** The names this account ticked as done, kept in this browser only. */
-const marksKey = async () => { const { data } = await supabase.auth.getSession(); return `opsDone|${data.session?.user?.id ?? ''}`; };
-const loadMarks = (key: string) => { try { return readMarks(localStorage.getItem(key), new Date()); } catch { return {}; } };
 
 /** What is on the screen, as a workbook. Never the part operations do not see. */
 async function exportReport(a: OpsAnswer, fileName: string) {
@@ -93,8 +90,7 @@ export const OperationsSheet: React.FC = () => {
   const [person, setPerson] = useState('');
   const [sarOn, setSarOn] = useSarTotal();
   const [limit, setLimit] = useState(PAGE);
-  const [marks, setMarks] = useState<DoneMarks>({});
-  const keptAt = useRef('');
+  const { marks, reload: reloadMarks, mark } = useDoneMarks('opsDone');
 
   const run = async (file: File) => {
     if (busy) return;
@@ -103,8 +99,7 @@ export const OperationsSheet: React.FC = () => {
       const csv = await asCsv(file);
       if (new Blob([csv]).size > MAX_BYTES) throw new Error('That file is too large. Export one request, or a shorter period.');
       const got = await check(csv, file.name);
-      keptAt.current = await marksKey();
-      setMarks(loadMarks(keptAt.current));
+      await reloadMarks();
       setAnswer(got);
     } catch (e) { setError(e instanceof Error ? e.message : String(e)); }
     finally { setBusy(false); }
@@ -121,10 +116,7 @@ export const OperationsSheet: React.FC = () => {
   const isDone = (key: string) => !!ticks.get(key)?.done;
   const tick = (n: OpsName) => {
     const t = ticks.get(n.key)!;
-    /* From what is kept, not from the screen: a second tab may have ticked since. */
-    const next = withMark({ ...marks, ...loadMarks(keptAt.current) }, t.keys, n.totals, !t.done, new Date());
-    setMarks(next);
-    try { localStorage.setItem(keptAt.current, JSON.stringify(next)); } catch { /* private window: this session only */ }
+    void mark(t.keys, n.totals, !t.done);
   };
 
   return (
@@ -235,12 +227,7 @@ export const OperationsSheet: React.FC = () => {
                 </tr></thead>
                 <tbody>{answer.names.flatMap(n => { const { done, was } = ticks.get(n.key)!; return n.totals.map((t, i) => (
                   <tr key={n.key + t.currency} className={`tabular-nums ${i === n.totals.length - 1 ? 'border-b border-slate-100' : ''} ${person === n.key ? 'bg-blue-50' : done ? 'bg-slate-50' : ''}`}>
-                    <td className="p-0 align-top">{i === 0 && (
-                      <button type="button" role="checkbox" aria-checked={done} aria-label={`Done with ${n.name}`} title={done ? 'Done. Click to undo' : 'Mark as done'} onClick={() => tick(n)}
-                        className="group flex w-full justify-center px-3 py-2">
-                        <span className={`flex h-5 w-5 items-center justify-center rounded border ${done ? 'border-emerald-600 bg-emerald-600 text-white' : 'border-slate-300 bg-white group-hover:border-emerald-600'}`}>
-                          {done && <Check className="h-3.5 w-3.5" strokeWidth={3} aria-hidden="true" />}</span>
-                      </button>)}</td>
+                    <td className="p-0 align-top">{i === 0 && <DoneTick done={done} name={n.name} onTick={() => tick(n)} />}</td>
                     <td className="px-3 py-2 align-top">{i === 0 && (<>
                       <button type="button" aria-pressed={person === n.key} onClick={() => { setPerson(p => (p === n.key ? '' : n.key)); setLimit(PAGE); }}
                         title={n.alsoWritten.length ? `Also written as: ${n.alsoWritten.join(' · ')}` : undefined}
