@@ -2,7 +2,9 @@
 import { detectDuplicates, detectDuplicatesAgainstExisting, mergeImported } from '../src/core/ImportEngine';
 import { splitTopUps } from '../src/core/helpers/topUpsHeld';
 import { heldUnderPnr } from '../src/core/helpers/heldUnderPnr';
-import { heldByPrice, requestsToCheck } from '../src/core/helpers/closingHold';
+import { countMessage, heldByCount, heldByPrice, requestsFinished, requestsToCheck } from '../src/core/helpers/closingHold';
+import { parseTeamSheet } from '../src/core/parsers/teamSheet';
+import { undoableAction } from '../src/core/helpers/undoableAction';
 import { balanceOverRange } from '../src/core/helpers/statementMath';
 import { calcVendorBalance } from '../src/core/helpers/walletMath';
 import { fetchAllRows, supabase } from '../src/utils/supabase';
@@ -97,6 +99,29 @@ console.log('\nClosing a ticket priced below our net');
   check('a reason written at these figures lets it close', hold([ours.id], [{ findingKey: h[0].key, fingerprint: h[0].fingerprint }]).length, 0);
   check('...but not one written at other figures', hold([ours.id], [{ findingKey: h[0].key, fingerprint: 'older' }]).length, 1);
   check('reopening, or a ticket already closed, asks nothing', requestsToCheck([ours.id], [{ ...ours, closed: true }]), []);
+}
+
+console.log('\nClosing a file whose counts are not theirs');
+{
+  const book = (no: string, o: Partial<Ticket> = {}) => T({ ticketNo: no, date: '2026-12-01', reqNum: 'KSAML9', pnr: 'AAAAAA', ...o });
+  const a = book('5513900011'), b = book('5513900012'), back = book('5513900012', { amount: -400, date: '2026-12-02' });
+  const theirs = (rows: string[][]) => parseTeamSheet(['Ticket Number,PNR,Status,Net Cost,Refund Amount,Total Cost with Currency,Issued Date & Time,Extracted Client Name,REQ No (Auto) (Trip) (from Aviation Quotations)',
+    ...rows.map(([no, status, cost, refund, req]) => `065-${no},AAAAAA,${status},${cost},${refund},${cost} AED,1/12/2026 9:00am,ONE A,${req}`)].join('\n')).rows;
+  const full = [['5513900011', 'Issued', '1000', '', 'KSAML9'], ['5513900012', 'Issued', '1000', '', 'KSAML9'], ['5513900012', 'Cancelled/Refunded', '0', '400', 'KSAML9']];
+  const held = (rows: string[][], req = 'KSAML9', tk = [a, b, back]) => heldByCount([req], tk, theirs(rows), { sheetStart: '2026-02-09' });
+  check('the same on both sides closes', held(full), []);
+  check('a refund they do not show holds it', held(full.slice(0, 2)).map(h => h.off.map(o => [o.kind, o.count.ours, o.count.theirs])), [[['refunds', 1, 0]]]);
+  check('a ticket they do not have holds it', held(full.slice(1)).map(h => h.off.map(o => [o.kind, o.count.missingOnTheirs])), [[['tickets', ['5513900011']]]]);
+  const moved = held([['5513900011', 'Issued', '1000', '', 'KSAML8'], ...full.slice(1)]);
+  check('a ticket they file under another request holds it, the counts agreeing', moved.map(h => [h.off.length, h.misfiled]), [[0, [{ ticket: '5513900011', ours: 'KSAML9', theirs: 'KSAML8' }]]]);
+  check('...and the message says where it is', countMessage(moved).includes('1 ticket ours under KSAML9, theirs under KSAML8: 5513900011'), true);
+  check('a file on no sheet of theirs is said to be', held([['5513900099', 'Issued', '1', '', 'KSAML99']]).map(h => h.notOnSheet), [true]);
+  check('a label of ours is not a request, and is not asked about', held([], 'OFFICEEXPENSE', [book('5513900013', { reqNum: 'OFFICE EXPENSE' })]), []);
+  check('asked only when the close finishes the file', [requestsFinished([a.id], [a, b, back]), requestsFinished([a.id, b.id, back.id], [a, b, back])], [[], ['KSAML9']]);
+  check('...what is already closed is not left open', requestsFinished([a.id], [a, { ...b, closed: true }]), ['KSAML9']);
+  const entry = (detail: string) => undoableAction({ id: 'x', action: 'BULK_UPDATE_CLOSED', entity: 'a,b', detail } as any)?.from;
+  check('a reason that says "not closed" does not turn the close into a reopening', entry('Closed (2 tickets) - counts differ (KSAML9): their file is not closed yet'), true);
+  check('...and a reopening still reads as one', entry('Not Closed (2 tickets)'), false);
 }
 
 console.log('\nRows that move while the pages are read');

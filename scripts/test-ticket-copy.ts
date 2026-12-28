@@ -9,6 +9,7 @@
  *
  * So the test is as much about what is ABSENT as what is present.
  */
+import { cellText } from '../src/utils/clipboard';
 import { ticketLine, ticketLines, copyableTickets } from '../src/core/helpers/ticketClipboard';
 import type { Ticket } from '../src/types';
 
@@ -113,6 +114,13 @@ console.log('\n7. Nothing selected copies nothing');
 {
   check('an empty list is an empty string', ticketLines([]), '');
   check('one row has no newline at all', ticketLines([tkt()]).includes('\n'), false);
+}
+
+console.log('\n8. A cell');
+{
+  check('a figure without its separators', [cellText('10,018.00'), cellText('-10.55'), cellText('+1,240.00')], ['10018.00', '-10.55', '1240.00']);
+  check('a name, a number and a request as they are', [cellText('ONE A'), cellText('5513900001'), cellText('KSAML9\nsmall print')], ['ONE A', '5513900001', 'KSAML9']);
+  check('nothing for nothing', [cellText('—'), cellText('')], ['', '']);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

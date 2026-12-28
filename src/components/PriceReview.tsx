@@ -13,6 +13,8 @@ import { totalInSar, useSarTotal, inSar, sarRule, AED_TO_SAR, USD_TO_AED } from 
 import { priceByName, NO_NAME, type NameTotal } from '../core/helpers/priceByName';
 import { AppSettingsService } from '../services/AppSettingsService';
 import { reqTokensOf } from '../core/helpers/reqTokens';
+import { cellText } from '../utils/clipboard';
+import { COPY_CELLS, COPY_ITEM, useCellCopy } from './ui/CellCopy';
 
 /**
  * The file's prices, under its counts: what operations was given against
@@ -28,6 +30,10 @@ const curs = (m: Record<string, number>) => Object.keys(m).filter(c => Math.abs(
   .sort((a, b) => (CUR_ORDER.indexOf(a) + 1 || 9) - (CUR_ORDER.indexOf(b) + 1 || 9) || a.localeCompare(b));
 /** "AED 26,870.00 · SAR 7,495.00", or a dash. */
 const money = (m: Record<string, number>, sign = false) => curs(m).map(c => `${c} ${sign ? signed(m[c]) : fmt(m[c])}`).join(' · ') || '—';
+/** The same on screen, each currency's figure copied by itself. */
+const Money: React.FC<{ m: Record<string, number>; sign?: boolean }> = ({ m, sign }) => <>{curs(m).map((c, i) => (
+  <React.Fragment key={c}>{i > 0 && ' · '}<span data-copy={m[c].toFixed(2)} className={COPY_ITEM}>{c} {sign ? signed(m[c]) : fmt(m[c])}</span></React.Fragment>
+))}{!curs(m).length && '—'}</>;
 const minus = (a: Record<string, number>, b: Record<string, number>) => {
   const m: Record<string, number> = {};
   for (const c of new Set([...Object.keys(a), ...Object.keys(b)])) m[c] = Math.round(((a[c] ?? 0) - (b[c] ?? 0)) * 100) / 100;
@@ -79,6 +85,7 @@ export const PriceReview: React.FC<{
 }> = ({ lines, explanations, onReason, onClearReason, scope, error, sar, books, sheet }) => {
   const byKey = useMemo(() => new Map(explanations.map(e => [e.findingKey, e])), [explanations]);
   const own = useSarTotal();
+  const copy = useCellCopy();
   const [sarOn, setSarOn] = sar ?? own;
   const [picked, setFilter] = useState<Filter | null>(null);
   const [open, setOpen] = useState(true);
@@ -215,7 +222,8 @@ export const PriceReview: React.FC<{
   );
 
   return (
-    <div className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+    <div className="bg-white border border-slate-200 rounded-lg overflow-hidden" onClick={e => void copy.onClick(e)}>
+      {copy.note}
       <div className="px-4 py-2 bg-slate-50 border-b border-slate-100 flex flex-wrap items-center gap-2">
         <button type="button" onClick={() => setOpen(!open)}
           className="flex items-center gap-1.5 text-micro font-bold uppercase text-slate-500 hover:text-slate-700">
@@ -268,18 +276,18 @@ export const PriceReview: React.FC<{
                   <React.Fragment key={label}>
                     <div className="bg-slate-50 rounded px-3 py-2 min-w-[140px] flex-1">
                       <div className="text-mini text-slate-500">{label}</div>
-                      <div className={`font-mono font-bold text-sm ${tone || 'text-slate-700'}`}>{v}</div>
+                      <div className={`font-mono font-bold text-sm ${tone || 'text-slate-700'}`}><span data-copy={cellText(v)} className={COPY_ITEM}>{v}</span></div>
                     </div>
                     {op && <span className="self-center font-mono font-bold text-slate-400">{op}</span>}
                   </React.Fragment>
                 ))}
               </div>
               <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-0.5 text-mini text-slate-500">
-                <span>Aviation profit: markup <b className="font-mono text-slate-700">{signed(t.markup)}</b></span>
-                <span>below the price <b className={`font-mono ${t.belowPrice < 0 ? 'text-red-600' : 'text-slate-700'}`}>{signed(t.belowPrice)}</b></span>
-                <span>refunds <b className={`font-mono ${t.refunds < 0 ? 'text-red-600' : 'text-slate-700'}`}>{signed(t.refunds)}</b></span>
+                <span>Aviation profit: markup <b data-copy={t.markup.toFixed(2)} className={`${COPY_ITEM} font-mono text-slate-700`}>{signed(t.markup)}</b></span>
+                <span>below the price <b data-copy={t.belowPrice.toFixed(2)} className={`${COPY_ITEM} font-mono ${t.belowPrice < 0 ? 'text-red-600' : 'text-slate-700'}`}>{signed(t.belowPrice)}</b></span>
+                <span>refunds <b data-copy={t.refunds.toFixed(2)} className={`${COPY_ITEM} font-mono ${t.refunds < 0 ? 'text-red-600' : 'text-slate-700'}`}>{signed(t.refunds)}</b></span>
                 <span className="text-slate-300">|</span>
-                <span>Our profit (commission + aviation) <b className={`font-mono ${t.profit < 0 ? 'text-red-600' : 'text-slate-800'}`}>{signed(t.profit)}</b></span>
+                <span>Our profit (commission + aviation) <b data-copy={t.profit.toFixed(2)} className={`${COPY_ITEM} font-mono ${t.profit < 0 ? 'text-red-600' : 'text-slate-800'}`}>{signed(t.profit)}</b></span>
               </div>
             </div>
           ))}
@@ -297,7 +305,7 @@ export const PriceReview: React.FC<{
               </button>
               {issuesOpen && (
                 <div className="overflow-auto max-h-[40vh] border-t border-orange-100">
-                  <table className="w-full text-xs min-w-[760px]">
+                  <table className={`w-full text-xs min-w-[760px] ${COPY_CELLS}`}>
                     <thead className="sticky top-0 bg-white"><tr className="text-micro uppercase text-slate-400 border-b border-slate-100">
                       <th className="px-2 py-1.5 text-left">What</th><th className="px-2 py-1.5 text-left">Ticket</th>
                       <th className="px-2 py-1.5 text-left">Request</th><th className="px-2 py-1.5 text-right">Amount</th>
@@ -307,9 +315,9 @@ export const PriceReview: React.FC<{
                       {issues.map(i => (
                         <tr key={i.key} className="border-b border-slate-50 align-top">
                           <td className="px-2 py-1 font-bold text-orange-900 whitespace-nowrap">{DATA_ISSUE_LABEL[i.kind]}</td>
-                          <td className="px-2 py-1 font-mono text-slate-700">{i.docs.length > 2 ? `${i.docs[0]} +${i.docs.length - 1}` : i.docs.join(' + ')}</td>
+                          <td data-copy={i.docs.join(', ')} className="px-2 py-1 font-mono text-slate-700">{i.docs.length > 2 ? `${i.docs[0]} +${i.docs.length - 1}` : i.docs.join(' + ')}</td>
                           <td className="px-2 py-1 font-mono text-purple-700">{i.req || '—'}</td>
-                          <td className="px-2 py-1 text-right font-mono">{fmt(i.amount)} {i.currency}</td>
+                          <td data-copy={i.amount == null ? undefined : i.amount.toFixed(2)} className="px-2 py-1 text-right font-mono">{fmt(i.amount)} {i.currency}</td>
                           <td className="px-2 py-1 text-slate-600">{i.detail} <span className="text-slate-400">{DATA_ISSUE_FIX[i.kind]}</span></td>
                         </tr>
                       ))}
@@ -324,10 +332,10 @@ export const PriceReview: React.FC<{
             <div className="border border-slate-200 rounded">
               <div className="px-3 py-2 text-xs text-slate-600 space-y-0.5">
                 <div className="text-mini font-bold uppercase text-slate-400">Our books vs this review</div>
-                <div>This file's ticket list: <b className="font-mono text-slate-800">{money(vsBooks.ours)}</b>
-                  {sarOn && <span className="text-slate-500"> · in SAR <b className="font-mono">{fmt(inSar(vsBooks.ours).sar)}</b></span>}</div>
-                <div>Our net in this review: <b className="font-mono text-slate-800">{money(vsBooks.review)}</b>
-                  {sarOn && <span className="text-slate-500"> · in SAR <b className="font-mono">{fmt(inSar(vsBooks.review).sar)}</b></span>}</div>
+                <div>This file's ticket list: <b className="font-mono text-slate-800"><Money m={vsBooks.ours} /></b>
+                  {sarOn && <span className="text-slate-500"> · in SAR <b data-copy={inSar(vsBooks.ours).sar.toFixed(2)} className={`font-mono ${COPY_ITEM}`}>{fmt(inSar(vsBooks.ours).sar)}</b></span>}</div>
+                <div>Our net in this review: <b className="font-mono text-slate-800"><Money m={vsBooks.review} /></b>
+                  {sarOn && <span className="text-slate-500"> · in SAR <b data-copy={inSar(vsBooks.review).sar.toFixed(2)} className={`font-mono ${COPY_ITEM}`}>{fmt(inSar(vsBooks.review).sar)}</b></span>}</div>
                 <div className={vsBooks.gaps.length ? 'text-amber-700' : 'text-emerald-700'}>
                   {vsBooks.gaps.length
                     ? `${vsBooks.gaps.length} line${vsBooks.gaps.length === 1 ? '' : 's'} make the difference. The review is read from their sheet; the ticket list from ours.`
@@ -336,7 +344,7 @@ export const PriceReview: React.FC<{
               </div>
               {vsBooks.gaps.length > 0 && (
                 <div className="overflow-auto max-h-[40vh] border-t border-slate-100">
-                  <table className="w-full text-xs min-w-[760px]">
+                  <table className={`w-full text-xs min-w-[760px] ${COPY_CELLS}`}>
                     <thead className="sticky top-0 bg-white"><tr className="text-micro uppercase text-slate-400 border-b border-slate-100">
                       <th className="px-2 py-1.5 text-left">Ticket</th><th className="px-2 py-1.5 text-left">Why</th>
                       <th className="px-2 py-1.5 text-right">Ticket list</th><th className="px-2 py-1.5 text-right">Review</th>
@@ -345,11 +353,11 @@ export const PriceReview: React.FC<{
                     <tbody>
                       {vsBooks.gaps.map((g, i) => (
                         <tr key={i} className="border-b border-slate-50 align-top">
-                          <td className="px-2 py-1 font-mono font-bold text-slate-700">{g.docs.length > 2 ? `${g.docs[0]} +${g.docs.length - 1}` : g.docs.join(' + ')}</td>
+                          <td data-copy={g.docs.join(', ')} className="px-2 py-1 font-mono font-bold text-slate-700">{g.docs.length > 2 ? `${g.docs[0]} +${g.docs.length - 1}` : g.docs.join(' + ')}</td>
                           <td className="px-2 py-1 text-slate-600">{g.why}</td>
-                          <td className="px-2 py-1 text-right font-mono">{money(g.ours)}</td>
-                          <td className="px-2 py-1 text-right font-mono">{money(g.review)}</td>
-                          <td className="px-2 py-1 text-right font-mono font-bold">{money(minus(g.review, g.ours), true)}</td>
+                          <td className="px-2 py-1 text-right font-mono"><Money m={g.ours} /></td>
+                          <td className="px-2 py-1 text-right font-mono"><Money m={g.review} /></td>
+                          <td className="px-2 py-1 text-right font-mono font-bold"><Money m={minus(g.review, g.ours)} sign /></td>
                           {sarOn && <td className="px-2 py-1 text-right font-mono">{signed(Math.round((inSar(g.review).sar - inSar(g.ours).sar) * 100) / 100)}</td>}
                         </tr>
                       ))}
@@ -368,7 +376,7 @@ export const PriceReview: React.FC<{
               </button>
               {reqOpen && (
                 <div className="overflow-auto max-h-[40vh]">
-                  <table className="w-full text-xs min-w-[720px]">
+                  <table className={`w-full text-xs min-w-[720px] ${COPY_CELLS}`}>
                     <thead className="sticky top-0 bg-white"><tr className="text-micro uppercase text-slate-400 border-b border-slate-100">
                       {['Request', 'Cur', 'Tickets', 'Charged', 'Our net', 'Commission', 'Aviation', 'Markup', 'Below price', 'Refunds', 'Profit', 'Below net'].map(h =>
                         <th key={h} className={`px-2 py-1.5 ${h === 'Request' || h === 'Cur' ? 'text-left' : 'text-right'}`}>{h}</th>)}
@@ -409,7 +417,7 @@ export const PriceReview: React.FC<{
                     className="w-full sm:w-64 border border-slate-200 rounded px-2 py-1 text-xs" />
                 </div>
                 <div className="overflow-auto max-h-[50vh]">
-                  <table className="w-full text-xs min-w-[760px]">
+                  <table className={`w-full text-xs min-w-[760px] ${COPY_CELLS}`}>
                     <thead className="sticky top-0 bg-white"><tr className="text-micro uppercase text-slate-400 border-b border-slate-100">
                       {['Name', 'Cur', 'Tickets', 'Charged', 'Our net', 'Commission', 'Aviation', 'Not compared', 'Profit', ...(sarOn ? ['Charged in SAR'] : [])].map(h =>
                         <th key={h} className={`px-2 py-1.5 ${h === 'Name' || h === 'Cur' ? 'text-left' : 'text-right'}`}>{h}</th>)}
@@ -420,7 +428,7 @@ export const PriceReview: React.FC<{
                           const both = inSar(Object.fromEntries(p.map(n => [n.currency, n.charged])));
                           return p.map((n, i) => (
                             <tr key={n.req + n.currency} className={`${i === p.length - 1 ? 'border-b border-slate-100' : ''}`}>
-                              <td className="px-2 py-1 font-sans font-bold text-slate-800 align-top"
+                              <td data-copy={i === 0 ? n.name : ''} className="px-2 py-1 font-sans font-bold text-slate-800 align-top"
                                 title={n.alsoWritten.length ? `Also written as: ${n.alsoWritten.join(' · ')}` : undefined}>
                                 {i === 0 ? <>{n.name}{n.alsoWritten.length > 0 && <span className="ml-1 font-normal text-slate-400">+{n.alsoWritten.length} spelling{n.alsoWritten.length === 1 ? '' : 's'}</span>}</> : ''}
                               </td>
@@ -432,7 +440,7 @@ export const PriceReview: React.FC<{
                               <td className={`px-2 py-1 text-right font-bold ${n.aviation < 0 ? 'text-red-600' : 'text-emerald-700'}`}>{signed(n.aviation)}</td>
                               <td className="px-2 py-1 text-right text-slate-500">{n.uncompared ? fmt(n.uncompared) : '—'}</td>
                               <td className={`px-2 py-1 text-right ${n.profit < 0 ? 'text-red-600' : ''}`}>{signed(n.profit)}</td>
-                              {sarOn && <td className="px-2 py-1 text-right align-top">{i === 0 ? <>{fmt(both.sar)}{both.left.length ? <span className="text-amber-700"> +{both.left.join(', ')}</span> : null}</> : ''}</td>}
+                              {sarOn && <td data-copy={i === 0 ? both.sar.toFixed(2) : ''} className="px-2 py-1 text-right align-top">{i === 0 ? <>{fmt(both.sar)}{both.left.length ? <span className="text-amber-700"> +{both.left.join(', ')}</span> : null}</> : ''}</td>}
                             </tr>
                           ));
                         })}
@@ -455,7 +463,7 @@ export const PriceReview: React.FC<{
             </div>
             {saveErr && <div role="alert" className="text-xs text-red-600">{saveErr}</div>}
             <div className="overflow-auto max-h-[60vh] border border-slate-100 rounded">
-              <table className="w-full text-xs min-w-[980px]">
+              <table className={`w-full text-xs min-w-[980px] ${COPY_CELLS}`}>
                 <thead className="sticky top-0 z-10 bg-white"><tr className="text-micro uppercase tracking-wider text-slate-400 border-b border-slate-100">
                   <th className="px-2 py-1.5 text-left">Ticket</th><th className="px-2 py-1.5 text-left">Request</th>
                   <th className="px-2 py-1.5 text-right">Price</th><th className="px-2 py-1.5 text-right">Commission</th>
@@ -469,7 +477,7 @@ export const PriceReview: React.FC<{
                     const needs = needsReason(l), blocks = blocksClosing(l) && !reason;
                     return (
                       <tr key={l.key} className={`border-b border-slate-50 align-top ${blocks ? 'bg-red-50/40' : ''}`}>
-                        <td className="px-2 py-1.5">
+                        <td data-copy={l.docs.join(', ')} className="px-2 py-1.5">
                           <div className="font-mono font-bold text-slate-700">{l.kind === 'REFUND' && <span className="font-sans text-mini text-slate-500 mr-1">Refund</span>}
                             {l.docs.length > 2 ? `${l.docs[0]} +${l.docs.length - 1}` : l.docs.join(' + ') || '—'}</div>
                           <div className="text-mini text-slate-400">{l.member} · {l.issued} · {l.currency}{l.converted ? ' · converted at the peg' : ''}{l.writtenAs ? ` · their sheet: ${l.writtenAs}` : ''}{l.perTicket ? ` · their figure read per ticket (× ${l.docs.length})` : ''}{l.split ? ` · booking shared with ${l.split.join(', ')}: this file's part` : ''}{l.theirs
@@ -482,7 +490,7 @@ export const PriceReview: React.FC<{
                         <td className="px-2 py-1.5 text-right font-mono" title={l.kind === 'REFUND' ? 'Their Refund Amount' : 'Their Net Cost'}>{l.result === 'NOT_COMPARED' && l.kind === 'REFUND' && l.why?.startsWith('No Refund') ? '—' : fmt(l.toOps)}</td>
                         <td className={`px-2 py-1.5 text-right font-mono ${(l.markup ?? 0) < 0 ? 'text-red-600' : ''}`}>{signed(l.markup)}</td>
                         <td className={`px-2 py-1.5 text-right font-mono font-bold ${(l.profit ?? 0) < -0.005 ? 'text-red-600' : ''}`}>{signed(l.profit)}</td>
-                        <td className="px-2 py-1.5 min-w-[260px]">
+                        <td data-nocopy className="px-2 py-1.5 min-w-[260px]">
                           <span className={`inline-block px-1.5 py-0.5 rounded border text-mini font-bold ${TONE[l.result]}`}>{RESULT_LABEL[l.result]}</span>
                           {l.early && l.result !== 'AV_PROFIT' && (
                             <span className="ml-1.5 text-mini text-slate-400" title={`Before ${PROFIT_FROM} their Net Cost was the cost: not asked about`}>before 9 Nov</span>)}
@@ -517,7 +525,7 @@ export const PriceReview: React.FC<{
                       </tr>
                     );
                   })}
-                  {!shown.length && <tr><td colSpan={9} className="px-3 py-6 text-center text-slate-400">Nothing here.</td></tr>}
+                  {!shown.length && <tr><td data-nocopy colSpan={9} className="px-3 py-6 text-center text-slate-400">Nothing here.</td></tr>}
                 </tbody>
               </table>
             </div>

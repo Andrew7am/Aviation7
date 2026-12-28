@@ -95,7 +95,8 @@ import { planSheetAdd, waitingReasons, neverByHand } from './core/helpers/addFro
 import type { Finding } from './core/helpers/teamSheetCompare';
 import { TicketService } from './services/TicketService';
 import { TeamSheetMemoryService } from './services/TeamSheetMemoryService';
-import { heldByPrice, holdMessage, requestsToCheck } from './core/helpers/closingHold';
+import { countMessage, heldByCount, heldByPrice, holdMessage, requestsFinished, requestsToCheck } from './core/helpers/closingHold';
+import { sheetForClosing } from './services/closingSheet';
 import type { InvoiceConfirmed } from './core/ImportEngine';
 import { EMIRATES_IATA, limitUse, limitWeek, localDate, type SheetRow } from './core/helpers/airlineLimit';
 import { LimitBanner } from './components/LimitBanner';
@@ -652,33 +653,49 @@ function MainApp({ user, role }: { user: User; role: Role }) {
     const summary = Object.entries(real).map(([k, v]) => `${k}=${v}`).join(', ');
     importSvc.audit('EDIT_TICKET', id, `Edited: ${summary}`);
   };
-  /** May these be closed? Not while one is priced below our net with no
-   *  reason written - the rule the Team Sheet Check keeps, kept here too. */
-  const mayClose = async (ids: string[]): Promise<boolean> => {
+  /**
+   * May these be closed? Not while one is priced below our net with no reason
+   * written - the rule the Team Sheet Check keeps, kept here too. And when it
+   * would finish the file, not while its tickets, refunds, EMDs and voids
+   * differ from their sheet's, unless the person says why; that goes in the log.
+   *
+   * null is no. Anything else is yes, and what to add to the log.
+   */
+  const mayClose = async (ids: string[]): Promise<string | null> => {
     const reqs = requestsToCheck(ids, tickets);
-    if (!reqs.length) return true;
+    if (!reqs.length) return '';
     try {
       const chunks = Array.from({ length: Math.ceil(reqs.length / 40) }, (_, i) => reqs.slice(i * 40, i * 40 + 40));
-      const [reasons, ...sheets] = await Promise.all([
-        new TeamSheetMemoryService(user.id).explanations(), ...chunks.map(c => airtable.profitRowsFor(c))]);
+      const finished = requestsFinished(ids, tickets);
+      const [reasons, theirs, ...sheets] = await Promise.all([
+        new TeamSheetMemoryService(user.id).explanations(),
+        finished.length ? sheetForClosing(airtable, finished, tickets) : null,
+        ...chunks.map(c => airtable.profitRowsFor(c))]);
+      const counts = theirs ? heldByCount(finished, tickets, theirs.rows, { voided: voidNos, voidRecords: voids.map(v => ({ ticketNo: v.ticketNo, pnr: v.pnr })),
+        chains: exchanges, explanations: reasons, sheetStart: theirs.sheetStart }) : [];
       const rows = [...new Map(sheets.flat().map(r => [r.record_id, r])).values()];
       const hold = heldByPrice(ids, tickets, rows, reasons, voidNos, reqs);
-      if (!hold.length) return true;
-      alert(holdMessage(hold));
+      // The counts first: a file not moved on their sheet reads as a price too low.
+      if (hold.length) { alert([counts.length ? countMessage(counts) : '', holdMessage(hold)].filter(Boolean).join('\n\n')); return null; }
+      if (!counts.length) return '';
+      const why = window.prompt(`${countMessage(counts)}\n\nNot closed. To close it as it is, write why:`)?.trim();
+      return why ? ` - counts differ (${counts.map(h => h.req).join(', ')}): ${why}` : null;
     } catch (e) {
       console.error(e);
-      alert(`Not closed: the prices could not be checked (${e instanceof Error ? e.message : String(e)}). Try again.`);
+      alert(`Not closed: the prices and counts could not be checked (${e instanceof Error ? e.message : String(e)}). Try again.`);
     }
-    return false;
+    return null;
   };
   const handleUpdateClosed     = async (id: string, closed: boolean) => {
-    if (closed && !await mayClose([id])) return;
-    if (await saved(() => updateClosed(id, closed))) importSvc.audit('UPDATE_CLOSED', id, closed ? 'Closed' : 'Not Closed');
+    const note = closed ? await mayClose([id]) : '';
+    if (note === null) return;
+    if (await saved(() => updateClosed(id, closed))) importSvc.audit('UPDATE_CLOSED', id, `${closed ? 'Closed' : 'Not Closed'}${note}`);
   };
   const handleBulkUpdateClosed = async (ids: string[], closed: boolean) => {
-    if (closed && !await mayClose(ids)) return;
+    const note = closed ? await mayClose(ids) : '';
+    if (note === null) return;
     if (!await saved(() => bulkUpdateClosed(ids, closed))) return;
-    importSvc.audit('BULK_UPDATE_CLOSED', ids.join(','), `${closed ? 'Closed' : 'Not Closed'} (${ids.length} tickets)`);
+    importSvc.audit('BULK_UPDATE_CLOSED', ids.join(','), `${closed ? 'Closed' : 'Not Closed'} (${ids.length} tickets)${note}`);
   };
   /**
    * Take back a close or reopen that was logged earlier.
@@ -724,11 +741,12 @@ function MainApp({ user, role }: { user: User; role: Role }) {
     const byId = new Map(tickets.map(t => [t.id, t]));
     const mine = ids.filter(id => { const t = byId.get(id); return !!t && canClose(t); });
     if (!mine.length) { alert(`Only the ${officeLabel} office's tickets can be closed or reopened from this account.`); return; }
-    if (closed && !await mayClose(mine)) return;
+    const note = closed ? await mayClose(mine) : '';
+    if (note === null) return;
     try {
       const moved = await setClosedByOffice(mine, closed);
       await importSvc.audit(mine.length > 1 ? 'BULK_UPDATE_CLOSED' : 'UPDATE_CLOSED', mine.join(','),
-        `${closed ? 'Closed' : 'Not Closed'} (${moved} ticket${moved === 1 ? '' : 's'}, ${officeLabel} office)`);
+        `${closed ? 'Closed' : 'Not Closed'} (${moved} ticket${moved === 1 ? '' : 's'}, ${officeLabel} office)${note}`);
     } catch (e) {
       alert(`Not saved: ${e instanceof Error ? e.message : String(e)}`);
     }

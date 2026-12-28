@@ -8,8 +8,15 @@
  *
  * Only the tickets being closed are asked about: a loss on one ticket of a
  * file does not stop another being closed by itself. Reopening is free.
+ *
+ * And the counts (28 Dec 2026): tickets, refunds, EMDs and voids the same on
+ * both sides. That one is on the file, so it is asked when a close would leave
+ * the file with nothing open. UAEVP858 stood at 80 tickets against their 20,
+ * and one reason typed against a price would have closed it.
  */
 import type { Ticket } from '../../types';
+import type { TeamSheetRow } from '../parsers/teamSheet';
+import { compareTeamSheet, countsAgree, reqParts, ticketsBehind, type DocTypeCount } from './teamSheetCompare';
 import type { ProfitSheetRow } from './aviationProfit';
 import type { Explanation } from './sheetMemory';
 import { blocksClosing, priceReview, type PriceLine } from './priceReview';
@@ -44,4 +51,72 @@ export function holdMessage(lines: PriceLine[]): string {
     + lines.slice(0, 8).map(l => `${l.req}  ${l.docs.slice(0, 2).join(' / ')}  charged ${f(l.toOps)}, ours ${f(l.net)} ${l.currency}`).join('\n')
     + (lines.length > 8 ? `\n… and ${lines.length - 8} more` : '')
     + '\n\nWrite the reason in Team Sheet Check (type the request number), then close.';
+}
+
+const isOpen = (t: Ticket) => !t.closed && (t.status || '').toUpperCase() !== 'FUND';
+const partsOf = (t: Ticket) => reqParts(withoutAvMark(t.reqNum || ''));
+
+/** The requests this close would finish: nothing under them left open. */
+export function requestsFinished(ids: string[], tickets: Ticket[]): string[] {
+  const want = new Set(ids);
+  const closing = new Set(tickets.filter(t => want.has(t.id) && isOpen(t)).flatMap(partsOf));
+  for (const t of tickets) if (isOpen(t) && !want.has(t.id)) for (const p of partsOf(t)) closing.delete(p);
+  return [...closing].sort();
+}
+
+type Kind = keyof ReturnType<typeof compareTeamSheet>['docTypes'];
+export interface CountHold {
+  req: string;
+  /** Nothing of theirs names it. */
+  notOnSheet: boolean;
+  off: { kind: Kind; count: DocTypeCount }[];
+  /** On both sides, under two requests. The counts agree on these - the
+   *  document is on their sheet - and the file is still not theirs. */
+  misfiled: { ticket: string; ours: string; theirs: string }[];
+}
+
+/**
+ * The finished requests whose counts are not the same on both sides - the Team
+ * Sheet Check's own counts for one request, not a second opinion.
+ *
+ * `sheet` holds at least the rows naming each request and the rows carrying
+ * its tickets; more does no harm. A label of ours that is no client's request
+ * (GENERAL EXPENSES, ADM) is on no sheet of theirs, and is not asked about.
+ */
+export function heldByCount(
+  requests: string[], tickets: Ticket[], sheet: TeamSheetRow[], opts: Parameters<typeof compareTeamSheet>[4] = {},
+): CountHold[] {
+  const out: CountHold[] = [];
+  for (const req of requests) {
+    // By name, never "the only request in the file": these rows were looked up, not dropped in.
+    const own = sheet.filter(r => reqParts(r.reqNum).includes(req));
+    const behind = ticketsBehind(own, [req], tickets), mine = new Set(own);
+    const rows = [...own, ...sheet.filter(r => !mine.has(r) && r.serial && behind.has(r.serial))];
+    if (!rows.length && !/^(KSA|UAE|EGY)/.test(req)) continue;
+    const { docTypes, findings } = compareTeamSheet(rows, tickets, [req], {}, opts);
+    const off = (Object.keys(docTypes) as Kind[]).filter(k => !countsAgree(docTypes[k])).map(kind => ({ kind, count: docTypes[kind] }));
+    const misfiled = findings.filter(f => f.verdict === 'REQ_DIFFERS' && !f.explained)
+      .map(f => ({ ticket: f.serial || f.pnr, ours: f.reqNum, theirs: f.theirReq }));
+    if (off.length || misfiled.length) out.push({ req, notOnSheet: !own.length, off, misfiled });
+  }
+  return out;
+}
+
+const KIND_LABEL: Record<Kind, string> = { tickets: 'Tickets', refunds: 'Refunds', emds: 'EMDs', voids: 'Voids' };
+const some = (xs: string[], n = 3) => xs.slice(0, n).join(', ') + (xs.length > n ? ` +${xs.length - n}` : '');
+
+/** What the person is asked: each count on both sides, and what is missing where. */
+export function countMessage(held: CountHold[]): string {
+  return held.slice(0, 5).map(h => [
+    `${h.req}: ${h.off.length ? 'the counts are not the same on both sides' : 'tickets are filed under another request'}${h.notOnSheet ? ' (no row on their sheet names it)' : ''}.`,
+    ...h.off.flatMap(({ kind, count: c }) => [
+      `  ${KIND_LABEL[kind]}: ours ${c.ours}, their sheet ${c.theirs}`,
+      ...(c.missingOnTheirs.length ? [`     not on their sheet: ${some(c.missingOnTheirs)}`] : []),
+      ...(c.missingInOurs.length ? [`     not in our books: ${some(c.missingInOurs)}`] : [])]),
+    ...[...new Set(h.misfiled.map(m => `${m.ours || 'no request'}|${m.theirs || 'no request'}`))].map(pair => {
+      const [ours, theirs] = pair.split('|'), ts = h.misfiled.filter(m => (m.ours || 'no request') === ours && (m.theirs || 'no request') === theirs);
+      return `  ${ts.length} ticket${ts.length === 1 ? '' : 's'} ours under ${ours}, theirs under ${theirs}: ${some(ts.map(t => t.ticket))}`;
+    }),
+  ].join('\n')).join('\n\n')
+    + (held.length > 5 ? `\n\n… and ${held.length - 5} more requests` : '');
 }

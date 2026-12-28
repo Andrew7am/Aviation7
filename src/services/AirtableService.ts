@@ -31,6 +31,9 @@ export interface ChangeRow {
   old_value: string | null; new_value: string | null; changed_at: string;
 }
 
+/** One of their rows, as their export would print it. */
+export interface SheetRecord { record_id: string; created_at: string; sheet_row: Record<string, string> }
+
 const notice = (r: any): AirtableNotice => ({
   id: r.id, kind: r.kind, dedupeKey: r.dedupe_key, recordId: r.record_id, ticketNo: r.ticket_no,
   ticketIds: r.ticket_ids ?? [], reqNum: r.req_num, title: r.title, detail: r.detail, payload: r.payload ?? {},
@@ -44,6 +47,33 @@ export class AirtableService {
       supabase.from('airtable_tickets').select('sheet_row, created_at')
         .eq('deleted', false).order('created_at', { ascending: true }).order('record_id').range(from, to));
     return rows.map(r => r.sheet_row);
+  }
+
+  /** Their rows naming these requests - one file's, not the whole sheet. */
+  async sheetRowsNaming(requests: string[]): Promise<SheetRecord[]> {
+    const keys = [...new Set(requests.map(r => (r || '').toUpperCase().replace(/[^A-Z0-9]/g, '')).filter(Boolean))];
+    const out: SheetRecord[] = [];
+    for (let i = 0; i < keys.length; i += 40)
+      out.push(...await fetchAllRows<SheetRecord>((f, t) => supabase.from('airtable_tickets').select('record_id, created_at, sheet_row')
+        .eq('deleted', false).or(keys.slice(i, i + 40).map(k => `req_num.ilike.%${k}%`).join(',')).order('record_id').range(f, t)));
+    return out;
+  }
+
+  /** Their rows carrying these ticket numbers, whatever request they are under. */
+  async sheetRowsCarrying(serials: string[]): Promise<SheetRecord[]> {
+    const out: SheetRecord[] = [];
+    for (let i = 0; i < serials.length; i += 100)
+      out.push(...await fetchAllRows<SheetRecord>((f, t) => supabase.from('airtable_tickets').select('record_id, created_at, sheet_row')
+        .eq('deleted', false).overlaps('serials', serials.slice(i, i + 100)).order('record_id').range(f, t)));
+    return out;
+  }
+
+  /** The first ticket their sheet holds: ours from before it are not missing from it. */
+  async firstSheetRow(): Promise<SheetRecord[]> {
+    const { data, error } = await supabase.from('airtable_tickets').select('record_id, created_at, sheet_row')
+      .eq('deleted', false).not('issued_at', 'is', null).order('issued_at').limit(1);
+    if (error) throw new Error(error.message);
+    return data ?? [];
   }
 
   /** Their tickets as the sync keeps them - every field we read, no sheet row. */

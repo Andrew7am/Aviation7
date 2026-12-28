@@ -32,3 +32,14 @@ export async function writeClipboard(text: string): Promise<boolean> {
     }
   }
 }
+
+/**
+ * What a cell copies: its first line as it is read, a figure without its
+ * separators - "2810.00", not "2,810.00" - so it pastes into a spreadsheet as
+ * a value. A plus is there to be read as well. Empty for a cell of nothing.
+ */
+export function cellText(shown: string): string {
+  const text = (shown || '').trim().split('\n')[0].trim();
+  if (!text || text === '—') return '';
+  return /^[+-]?[\d,]+\.\d{2}$/.test(text) ? text.replace(/[,+]/g, '') : text;
+}

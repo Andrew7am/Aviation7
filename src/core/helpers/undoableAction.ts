@@ -1,4 +1,5 @@
 import type { AuditRecord } from '../../services/AuditService';
+import { closes } from './changedAfterClose';
 
 /**
  * Which logged actions can be taken back, and what taking them back means.
@@ -52,10 +53,8 @@ export function undoableAction(r: AuditRecord): Undoable | null {
   const ids = r.entity.split(',').map(s => s.trim()).filter(Boolean);
   if (ids.length === 0) return null;
 
-  // "Not Closed" has to be tested first: it contains "Closed".
-  const setTo = /not closed/i.test(r.detail) ? false
-              : /closed/i.test(r.detail)     ? true
-              : null;
+  // How the entry begins, and only that: the rest may be a reason somebody typed.
+  const setTo = closes(r.detail);
   if (setTo === null) return null;
 
   const what = ids.length === 1 ? 'this ticket' : `these ${ids.length} tickets`;

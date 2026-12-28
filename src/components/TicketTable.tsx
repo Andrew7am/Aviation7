@@ -3,7 +3,7 @@ import { StatusBadge, badgeClass, ticketStatus } from './ui/StatusBadge';
 import { PageHeader, PageTitle } from './ui/PageHeader';
 import { Ticket } from '../types';
 import { Search, Download, Filter, Replace, CheckCircle2, Circle, Calendar, X, ChevronDown, FolderOpen, Copy } from 'lucide-react';
-import { writeClipboard } from '../utils/clipboard';
+import { cellText, writeClipboard } from '../utils/clipboard';
 import { ticketLine, ticketLines, copyableTickets } from '../core/helpers/ticketClipboard';
 import { ticketCurrency, byCurrencyOrder, vendorCurrency } from '../core/helpers/sourceCurrency';
 import { totalsByVendor } from '../core/helpers/vendorTotals';
@@ -1197,13 +1197,10 @@ ${left} of another office ${left === 1 ? 'is' : 'are'} left as ${left === 1 ? 'i
       return;
     }
 
-    // What the eye sees, minus the decorations a badge stacks underneath it.
-    let text = (cell.innerText || '').trim().split('\n')[0].trim();
-    if (!text || text === '—' || text === '[+ ADD]') return;
-    // A money cell copies the plain number — "2810.00", not "2,810.00" — so it
-    // pastes into a spreadsheet as a value rather than as text a locale has to
-    // re-interpret. The separators are only there to be read.
-    if (/^-?[\d,]+\.\d{2}$/.test(text)) text = text.replace(/,/g, '');
+    // What the eye sees, minus the decorations a badge stacks underneath it;
+    // a money cell copies the plain number.
+    const text = cellText(cell.innerText);
+    if (!text || text === '[+ ADD]') return;
 
     await copyText(text, text);
   };

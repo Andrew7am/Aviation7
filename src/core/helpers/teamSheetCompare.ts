@@ -466,8 +466,18 @@ export function rowsForReview<T extends { reqNum: string; serial: string; pnr?: 
   rows: T[], requests: string[], ledger: { ticketNo?: string; reqNum?: string; pnr?: string }[],
 ): T[] {
   const own = rowsForRequests(rows, requests);
+  if (!requests.flatMap(reqParts).length || own.length === rows.length) return own;
+  const ours = ticketsBehind(own, requests, ledger);
+  const ownSet = new Set(own);
+  return [...own, ...rows.filter(r => !ownSet.has(r) && r.serial && ours.has(r.serial))];
+}
+
+/** The ticket numbers to look for elsewhere on their sheet, given a request's
+ *  own rows: ours under it, and those on a booking its rows name. */
+export function ticketsBehind(
+  own: { serial: string }[], requests: string[], ledger: { ticketNo?: string; reqNum?: string; pnr?: string }[],
+): Set<string> {
   const want = new Set(requests.flatMap(reqParts));
-  if (!want.size || own.length === rows.length) return own;
   const ours = new Set(ledger.filter(t => reqParts(t.reqNum || '').some(k => want.has(k)))
     .map(t => ticketMatchKey(t.ticketNo || '')).filter(Boolean));
   /* A booking reference in the ticket column is matched through the
@@ -478,8 +488,7 @@ export function rowsForReview<T extends { reqNum: string; serial: string; pnr?: 
   const refs = new Set(own.filter(r => r.serial && isReference(r.serial)).map(r => r.serial));
   if (refs.size) for (const t of ledger)
     if (pnrParts(t.pnr).some(p => refs.has(p))) { const k = ticketMatchKey(t.ticketNo || ''); if (k) ours.add(k); }
-  const ownSet = new Set(own);
-  return [...own, ...rows.filter(r => !ownSet.has(r) && r.serial && ours.has(r.serial))];
+  return ours;
 }
 
 export function rowsForRequests<T extends { reqNum: string }>(rows: T[], requests: string[]): T[] {
