@@ -17,7 +17,7 @@ import {
   AIRTABLE_API_ON, AIRTABLE_BASE, AIRTABLE_TICKETS_TABLE, AIRTABLE_NAME_TABLES, normalize, diffRecord, rowsToCsv,
   type AirtableRecord, type AirtableTicketRow, type FieldChange, type NameMap,
 } from '../core/integrations/airtable';
-import { noticesFor, missingRefunds, refundProposals, splitRequests, voidsBilled, ledgerIndex, docKey, type LedgerLite, type Notice } from '../core/integrations/airtableNotices';
+import { noticesFor, missingRefunds, refundedDocs, refundProposals, splitRequests, voidsBilled, ledgerIndex, docKey, type LedgerLite, type Notice } from '../core/integrations/airtableNotices';
 import { parseTeamSheet } from '../core/parsers/teamSheet';
 import { compareTeamSheet, reqParts } from '../core/helpers/teamSheetCompare';
 import { planSheetAdd } from '../core/helpers/addFromSheet';
@@ -30,7 +30,7 @@ import { matchExport } from '../core/integrations/airtableCsv';
 import { applyAppSettings } from '../core/config/appSettings';
 import type { Ticket } from '../types';
 import { priceReview } from '../core/helpers/priceReview';
-import { sheetDataIssues, DATA_ISSUE_LABEL, DATA_ISSUE_FIX, type DataIssueKind } from '../core/helpers/sheetDataIssues';
+import { sheetDataIssues, chargesNotHeld, DATA_ISSUE_LABEL, DATA_ISSUE_FIX, type DataIssueKind } from '../core/helpers/sheetDataIssues';
 
 const STATE_ID = 'aviation_tickets';
 // Their request column is looked up from a linked table, and changing it does
@@ -390,7 +390,7 @@ export async function syncAirtable(env: {
         }
       };
       const sheet = (await page<any>((f, t) => db.from('airtable_tickets')
-        .select('record_id, serials, pnr, status, req_num, net_cost, refund_amount, currency, issued_at, team_member, emd:sheet_row->>"EMD Number"')
+        .select('record_id, serials, pnr, status, req_num, net_cost, refund_amount, currency, issued_at, team_member, portal, ticket_cell, emd:sheet_row->>"EMD Number"')
         .eq('deleted', false).order('record_id').range(f, t))).map(r => ({ ...r, serials: r.serials ?? [], pnr: r.pnr ?? '', status: r.status ?? '',
           req_num: r.req_num ?? '', currency: r.currency ?? '', team_member: r.team_member ?? '', emd: r.emd ?? '',
           net_cost: r.net_cost == null ? null : Number(r.net_cost), refund_amount: r.refund_amount == null ? null : Number(r.refund_amount) }));
@@ -402,8 +402,8 @@ export async function syncAirtable(env: {
           confirmedBy: t.confirmed_by ?? undefined, reportName: t.report_name ?? undefined })) as unknown as Ticket[];
       const voidNos = (await page<any>((f, t) => db.from('void_tickets').select('ticket_no').order('ticket_no').range(f, t))).map(v => v.ticket_no);
       const money = (n: number) => n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-      const issues = sheetDataIssues(priceReview(sheet, ledger, { voided: voidNos, wholeFile: true }), sheet)
-        .filter(i => i.kind !== 'REFUND_NOT_IN_OURS');
+      const issues = [...sheetDataIssues(priceReview(sheet, ledger, { voided: voidNos, wholeFile: true }), sheet)
+        .filter(i => i.kind !== 'REFUND_NOT_IN_OURS'), ...chargesNotHeld(sheet, ledger)];
       const dataNotices: Notice[] = issues.map(i => ({
         kind: 'SHEET_DATA', dedupe_key: `DATA|${i.key}`, record_id: i.recordIds[0] ?? '', ticket_no: i.docs[0] ?? '', ticket_ids: [], req_num: i.req,
         title: `${DATA_ISSUE_LABEL[i.kind as DataIssueKind]}: ${i.docs.slice(0, 3).join(' / ')} · ${money(i.amount)} ${i.currency}${i.req ? ` · ${i.req}` : ''}`,
@@ -535,7 +535,7 @@ export async function syncAirtable(env: {
         const { data: lines } = await db.from('tickets').select('ticket_no, related_ticket, amount').lt('amount', 0)
           .or([...nos.map(n => `ticket_no.ilike.%${n}`), `related_ticket.in.(${nos.join(',')})`].join(','));
         // Under its own number, or as an application naming it.
-        const credited = new Set((lines ?? []).flatMap(t => [docKey(t.ticket_no), t.related_ticket ? docKey(t.related_ticket) : '']));
+        const credited = refundedDocs(lines ?? []);
         const { data: still } = await db.from('airtable_tickets').select('serials, status').eq('deleted', false)
           .overlaps('serials', nos);
         const refundedThere = new Set((still ?? []).filter(r => /refund/i.test(r.status ?? '')).flatMap(r => r.serials ?? []));
@@ -564,7 +564,12 @@ export async function syncAirtable(env: {
            only its refund came in - the sale is still not in our books. */
         const { data: arrived } = await db.from('tickets').select('ticket_no, amount').in('ticket_no', nos);
         const sold = new Set((arrived ?? []).filter(t => Number(t.amount) > 0).map(t => docKey(t.ticket_no)));
-        const credited = new Set((arrived ?? []).filter(t => Number(t.amount) < 0).map(t => docKey(t.ticket_no)));
+        // A refund under its own number, or as an application naming the ticket.
+        const back = [...new Set(waiting.filter(w => Number(w.amount) < 0 || /refund/i.test(w.transaction_type ?? '')).map(w => w.ticket_no).filter(Boolean))];
+        const { data: applied } = back.length
+          ? await db.from('tickets').select('ticket_no, related_ticket, amount').in('related_ticket', back).lt('amount', 0)
+          : { data: [] as { ticket_no: string; related_ticket: string; amount: number }[] };
+        const credited = refundedDocs([...(arrived ?? []), ...(applied ?? [])]);
         const arrivedFor = (w: { ticket_no: string; amount: number | string | null }) =>
           Number(w.amount) < 0 ? credited.has(docKey(w.ticket_no)) : sold.has(docKey(w.ticket_no));
         // flyadeal, flydubai and Air Arabia arrive under the PNR - their reports have no ticket number.

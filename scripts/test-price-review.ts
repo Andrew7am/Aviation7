@@ -11,7 +11,7 @@ import { compareTeamSheet } from '../src/core/helpers/teamSheetCompare';
 import { parseTeamSheet } from '../src/core/parsers/teamSheet';
 import { isAviationMarked, withoutAvMark } from '../src/core/helpers/aviationMark';
 import { inSar, totalInSar } from '../src/core/helpers/sarTotal';
-import { sheetDataIssues } from '../src/core/helpers/sheetDataIssues';
+import { sheetDataIssues, chargesNotHeld } from '../src/core/helpers/sheetDataIssues';
 
 let passed = 0, failed = 0;
 const check = (label: string, got: unknown, want: unknown) => {
@@ -315,6 +315,65 @@ console.log('\n15. Data not right: the same list for the review and the bell');
     [['TWO_CURRENCIES', 2510]]);
   check('no ticket number', kinds(priceReview([row({ serials: ['ZF94RO'], pnr: 'ZF94RO', status: 'Cancelled/Refunded', net_cost: 4920 })], [], { wholeFile: true })), [['NO_TICKET_NUMBER', 4920]]);
   check('a clean ticket: nothing', kinds(priceReview([row({})], [tk({})])), []);
+}
+
+console.log('\n15b. A charge with nothing readable in the ticket column (UAEVP923, 28 Dec 2026)');
+{
+  const bag = (o: Partial<ProfitSheetRow> = {}) => row({ record_id: 'bag', serials: [], ticket_cell: '1pc', pnr: 'AAA111', portal: 'IATA Portal (UAE)',
+    net_cost: 370, currency: 'AED', issued_at: '2026-12-28T18:49:00Z', req_num: 'UAEVP923', ...o });
+  const seat = row({ record_id: 'main', serials: ['5514101156'], pnr: 'AAA111', net_cost: 3210, issued_at: '2026-12-28T16:39:00Z' });
+  const main = tk({ id: 'm', ticketNo: '5514101156', pnr: 'AAA111', amount: 3210 });
+  const said = (rows: ProfitSheetRow[], ours: any[] = [main]) => chargesNotHeld(rows, ours).map(i => [i.kind, i.docs[0], i.amount, i.currency]);
+  const it = [['NO_TICKET_NUMBER', 'AAA111', 370, 'AED']];
+  check('said, though its booking has a ticket of ours', said([seat, bag()]), it);
+  check('...naming what the cell reads', /reads "1pc"/.test(chargesNotHeld([seat, bag()], [main])[0]?.detail ?? ''), true);
+  check('...and "---" reads as blank', /is blank/.test(chargesNotHeld([seat, bag({ ticket_cell: '---' })], [main])[0]?.detail ?? ''), true);
+  check('answered when the bag comes in on the booking', said([seat, bag()], [main, tk({ id: 'e', ticketNo: '1949930001', pnr: 'AAA111', amount: 370 })]), []);
+  check('one bag in ours answers one of two', said([seat, bag(), bag({ record_id: 'bag2', net_cost: 150 })],
+    [main, tk({ id: 'e', ticketNo: '1949930001', pnr: 'AAA111', amount: 370 })]), [['NO_TICKET_NUMBER', 'AAA111', 150, 'AED']]);
+  check('answered when the team writes the number', said([seat, bag({ serials: ['1949930001'] })]), []);
+  check('...or writes it in the EMD column', said([seat, bag({ emd: '125-1949930001' })]), []);
+  check('not for a row on hold, void or free', said([bag({ status: 'On Hold' }), bag({ status: 'Void' }), bag({ net_cost: 0 })]), []);
+  check('not for a carrier sold by PNR: To Review asks about it', said([bag({ portal: 'flydubai' }), bag({ portal: 'AL Website' }), bag({ portal: 'F3' }), bag({ portal: 'Air India Express' })]), []);
+  check('not for a row from before 1 October', said([bag({ issued_at: '2026-09-24T10:00:00Z' })]), []);
+  check('a website row with no booking reference either: said, To Review cannot ask', said([bag({ portal: 'AL Website', pnr: '' })]), [['NO_TICKET_NUMBER', '1pc', 370, 'AED']]);
+}
+
+console.log('\n15c. A second charge under a number we hold once (UAECO854, 5 Nov 2026)');
+{
+  const web = (o: Partial<ProfitSheetRow> = {}) => row({ record_id: 'fare', serials: ['WEB111'], ticket_cell: 'WEB111', pnr: 'WEB111', portal: 'Air India Express',
+    net_cost: 1945.68, currency: 'AED', issued_at: '2026-11-01T10:00:00Z', req_num: 'UAECO842', ...o });
+  const more = web({ record_id: 'change', status: 'Reissue', net_cost: 84, issued_at: '2026-11-05T10:00:00Z', req_num: 'UAECO854' });
+  const held = tk({ id: 'w', ticketNo: 'WEB111', pnr: 'WEB111', amount: 1945.68, reqNum: 'UAECO842' });
+  const said = (rows: ProfitSheetRow[], ours: any[] = [held]) => chargesNotHeld(rows, ours).map(i => [i.kind, i.docs[0], i.amount, i.req]);
+  const it = [['SECOND_CHARGE', 'WEB111', 84, 'UAECO854']];
+  check('the 84.00 is said, on its own request', said([web(), more]), it);
+  check('...whichever row comes first', said([more, web()]), it);
+  check('...naming what we hold and where', /1,945\.68 AED, UAECO842/.test(chargesNotHeld([web(), more], [held])[0]?.detail ?? ''), true);
+  check('one charge, one sale: nothing', said([web()]), []);
+  check('answered by a second sale on the number', said([web(), more], [held, tk({ id: 'x', ticketNo: 'WEB111', pnr: 'WEB111', amount: 84 })]), []);
+  check('...or on the booking, under a number of its own', said([web(), more], [held, tk({ id: 'x', ticketNo: 'WEB111-2', pnr: 'WEB111', amount: 84 })]), []);
+  check('both entered as one figure of ours: nothing', said([web(), more], [tk({ id: 'w', ticketNo: 'WEB111', pnr: 'WEB111', amount: 2029.68 })]), []);
+  check('the same price twice is said to be so', /same price/.test(chargesNotHeld([web(), web({ record_id: 'again' })], [held])[0]?.detail ?? ''), true);
+  check('a number we do not hold at all is To Review\'s', said([web(), more], []), []);
+  check('a void or refunded row is not a charge', said([web(), web({ ...more, status: 'Void' }), web({ ...more, record_id: 'r', status: 'Cancelled/Refunded' })]), []);
+  check('dollars against our dirhams: the nearer row is ours', said([web({ net_cost: 602, currency: 'USD' }), web({ record_id: 'bag', net_cost: 94, currency: 'USD' })],
+    [tk({ id: 'w', ticketNo: 'WEB111', pnr: 'WEB111', amount: 344.98 })]), [['SECOND_CHARGE', 'WEB111', 602, 'UAECO842']]);
+  check('a currency with no fixed rate is still said', said([web(), web({ ...more, currency: 'EUR' })]), it);
+  const two = row({ record_id: 'pair', serials: ['5514100001', '5514100002'], pnr: 'BBB222', net_cost: 2000, issued_at: '2026-11-03T10:00:00Z' });
+  const ours2 = [tk({ id: 'p1', ticketNo: '5514100001', pnr: 'BBB222', amount: 1000 }), tk({ id: 'p2', ticketNo: '5514100002', pnr: 'BBB222', amount: 1000 })];
+  check('one price for two tickets takes both', said([two], ours2), []);
+  check('their reissue under the old number, ours under the new one', said([row({ record_id: 'old', serials: ['5514100001'], pnr: 'BBB222', net_cost: 1000, issued_at: '2026-11-03T10:00:00Z' }),
+    row({ record_id: 'new', serials: ['5514100001'], pnr: 'BBB222', status: 'Reissue', net_cost: 300, issued_at: '2026-11-04T10:00:00Z' }),
+    row({ record_id: 'ref', serials: ['5514100009'], pnr: 'BBB222', status: 'Cancelled/Refunded', net_cost: 0, refund_amount: 900, issued_at: '2026-11-09T10:00:00Z' })],
+    [ours2[0], tk({ id: 'p9', ticketNo: '5514100009', pnr: 'BBB222', amount: 300 })]), []);
+  const change = row({ record_id: 'chg', serials: ['5514100001'], pnr: 'BBB222', emd: '125-1949930001', net_cost: 271, issued_at: '2026-11-03T10:00:00Z' });
+  const bagRow = row({ record_id: 'emd', serials: ['1949930001'], pnr: 'BBB222', net_cost: 207, issued_at: '2026-11-03T10:05:00Z' });
+  check('a bag named in the EMD column and on a row of its own is one bag', said([change, bagRow],
+    [tk({ id: 'c1', ticketNo: '5514100001', pnr: 'BBB222', amount: 260 }), tk({ id: 'e1', ticketNo: '1949930001', pnr: 'BBB222', amount: 217.01 })]), []);
+  const lcc = (o: Partial<ProfitSheetRow>) => web({ serials: [], ticket_cell: '---', portal: 'flydubai', ...o });
+  check('a low-cost booking with no number: the second charge is said', said([lcc({}), lcc({ ...more, serials: [], ticket_cell: '---', portal: 'flydubai' })]), it);
+  check('...and with nothing of ours on it, To Review asks', said([lcc({})], []), []);
 }
 
 console.log('\n16. A booking reference our books hold as the ticket (Riyadh Air, 30 Nov 2026)');

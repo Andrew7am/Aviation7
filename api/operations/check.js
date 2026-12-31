@@ -557,6 +557,9 @@ var PORTALS = [
   // Their column names the airline, not the house that bills us. Both
   // FlyAdeal accounts are real and only the reviewer knows which.
   { match: /flyadeal|\bf3\b/, source: "", choices: ["FlyAdeal KSA", "FlyAdeal DXB"] },
+  // Sold on its own site only, under the PNR: UAECO883's was filed so by hand
+  // (18 Nov 2026), and UAECO882's, "---" for a number, was in nobody's list.
+  { match: /air\s*india\s*express/, source: "Airline Website" },
   // Bought on the airline's own site with a card. No vendor bills us at
   // all, which is a kind of vendor and needs a name to be filed under.
   { match: /a\/?l\s*website|airline\s*website|website/, source: "Airline Website" }

@@ -169,6 +169,16 @@ export function noticesFor(
  */
 export const REFUND_NOTICES_FROM = '2026-09-30T21:00:00Z'; // 1 October 2026, Riyadh time
 
+/**
+ * The tickets our refunds give money back on: the refund's own number, and
+ * the ticket it names when it came in as an application under a number of its
+ * own - 0079555403 refunding 5513427781, whose question stayed open in To
+ * Review from 28 to 31 Dec 2026 while the bell's had closed.
+ */
+export const refundedDocs = (lines: { ticket_no: string | null; related_ticket?: string | null; amount: number | string | null }[]): Set<string> =>
+  new Set(lines.filter(t => Number(t.amount) < 0)
+    .flatMap(t => [docKey(t.ticket_no || ''), t.related_ticket ? docKey(t.related_ticket) : '']).filter(Boolean));
+
 export function missingRefunds(rows: AirtableTicketRow[], index: Map<string, LedgerLite[]>,
                                from: string = REFUND_NOTICES_FROM): Notice[] {
   const out: Notice[] = [];

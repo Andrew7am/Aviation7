@@ -595,6 +595,9 @@ var PORTALS = [
   // Their column names the airline, not the house that bills us. Both
   // FlyAdeal accounts are real and only the reviewer knows which.
   { match: /flyadeal|\bf3\b/, source: "", choices: ["FlyAdeal KSA", "FlyAdeal DXB"] },
+  // Sold on its own site only, under the PNR: UAECO883's was filed so by hand
+  // (18 Nov 2026), and UAECO882's, "---" for a number, was in nobody's list.
+  { match: /air\s*india\s*express/, source: "Airline Website" },
   // Bought on the airline's own site with a card. No vendor bills us at
   // all, which is a kind of vendor and needs a name to be filed under.
   { match: /a\/?l\s*website|airline\s*website|website/, source: "Airline Website" }
@@ -3088,6 +3091,7 @@ function noticesFor(rows, changes, ledger) {
   return out;
 }
 var REFUND_NOTICES_FROM = "2026-09-30T21:00:00Z";
+var refundedDocs = (lines) => new Set(lines.filter((t) => Number(t.amount) < 0).flatMap((t) => [docKey(t.ticket_no || ""), t.related_ticket ? docKey(t.related_ticket) : ""]).filter(Boolean));
 function missingRefunds(rows, index, from = REFUND_NOTICES_FROM) {
   const out = [];
   const seen = /* @__PURE__ */ new Set();
@@ -3484,7 +3488,8 @@ var DATA_ISSUE_LABEL = {
   REFUND_ON_LIVE_ROW: "Refund Amount on a row still Issued",
   CURRENCY_WRONG: "Currency written wrong",
   TWO_CURRENCIES: "One booking in two currencies",
-  NO_TICKET_NUMBER: "No ticket number on their row"
+  NO_TICKET_NUMBER: "No ticket number on their row",
+  SECOND_CHARGE: "Charged again, and we hold it once"
 };
 var DATA_ISSUE_FIX = {
   VOID_CHARGED: "The team marks it void and takes the charge off - or the void is not one and our Voids entry is wrong.",
@@ -3493,7 +3498,8 @@ var DATA_ISSUE_FIX = {
   REFUND_ON_LIVE_ROW: "The team marks the row Cancelled/Refunded.",
   CURRENCY_WRONG: "The team corrects the currency on its row.",
   TWO_CURRENCIES: "The team writes the booking in one currency.",
-  NO_TICKET_NUMBER: "The team writes the ticket number in."
+  NO_TICKET_NUMBER: "The team writes the ticket number in.",
+  SECOND_CHARGE: "A purchase our books lack (a seat, a bag, a change) - record it; or the team wrote the row twice and takes one off."
 };
 var r23 = (n) => Math.round(n * 100) / 100;
 var fmt = (n) => n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -3577,6 +3583,83 @@ function sheetDataIssues(lines, rows = []) {
     }
   }
   return out.sort((a, b) => a.req.localeCompare(b.req) || a.kind.localeCompare(b.kind));
+}
+var NOT_HELD_FROM = "2026-09-30T21:00:00Z";
+function chargesNotHeld(rows, ledger, from = NOT_HELD_FROM) {
+  const refs = (s) => (s || "").toUpperCase().split(/[|,/\s]+/).filter(Boolean);
+  const docsOf = (r) => [...new Set([
+    ...r.serials.map(ticketMatchKey),
+    ...String(r.emd || "").split(/[^0-9]+/).map(ticketMatchKey).filter((k) => /^\d{10}$/.test(k))
+  ].filter(Boolean))];
+  const soldByPnr = (portal) => {
+    const m = portalSource(portal || "");
+    return ["Airline Website", "AirArabia", "FlyDubai", "Flynas"].includes(m.source) || m.choices.some((c) => /flyadeal/i.test(c));
+  };
+  const cur = (c) => (c || "").toUpperCase();
+  const gap = (r, t) => {
+    const v = cur(r.currency) === cur(t.currency) ? r.net_cost : convertPeg(r.net_cost, cur(r.currency), cur(t.currency));
+    return v == null ? Infinity : Math.abs(v - (t.amount || 0));
+  };
+  const live = rows.filter((r) => /^(issued|reissue)$/i.test((r.status || "").trim()));
+  const charges = live.filter((r) => (r.net_cost ?? 0) > 0).map((r) => ({ r, docs: docsOf(r) }));
+  const sales = ledger.filter((t) => (t.amount || 0) > 0);
+  const byDoc = /* @__PURE__ */ new Map();
+  for (const t of sales) {
+    const k = ticketMatchKey(t.ticketNo || "");
+    if (k) byDoc.set(k, [...byDoc.get(k) ?? [], t]);
+  }
+  const used = /* @__PURE__ */ new Set(), taken = /* @__PURE__ */ new Map();
+  const take = (r, t) => {
+    used.add(t.id);
+    taken.set(r.record_id, (taken.get(r.record_id) ?? 0) + 1);
+  };
+  const pairs = charges.flatMap((c) => {
+    const own = new Set(c.r.serials.map(ticketMatchKey));
+    return c.docs.flatMap((k) => (byDoc.get(k) ?? []).map((t) => {
+      const off = own.size > 1 ? 0 : gap(c.r, t);
+      return { c, t, off, rank: !own.has(k) ? 3 : own.size > 1 ? 1 : off < 1 ? 0 : 2 };
+    }));
+  });
+  for (const { c, t } of pairs.sort((a, b) => a.rank - b.rank || a.off - b.off))
+    if (!used.has(t.id) && (taken.get(c.r.record_id) ?? 0) < c.docs.length) take(c.r, t);
+  const named = new Set(live.flatMap(docsOf));
+  const free = sales.filter((t) => !named.has(ticketMatchKey(t.ticketNo || "")));
+  for (const same of [true, false]) for (const { r } of charges) {
+    if (taken.has(r.record_id)) continue;
+    const want = new Set(refs(r.pnr));
+    const t = free.find((x) => !used.has(x.id) && refs(x.pnr).some((p) => want.has(p)) && (!same || gap(r, x) < 1));
+    if (t) take(r, t);
+  }
+  const since = Date.parse(from), out = [];
+  for (const { r, docs } of charges) {
+    if (taken.has(r.record_id) || !(Date.parse(r.issued_at || "") >= since)) continue;
+    const cell2 = (r.ticket_cell || "").trim(), pnr = (r.pnr || "").trim().toUpperCase(), want = new Set(refs(r.pnr));
+    const amount = `${fmt(r.net_cost)} ${cur(r.currency)}`;
+    const issue = (kind, doc, detail) => out.push({
+      kind,
+      key: `${kind}|${r.record_id}`,
+      req: r.req_num,
+      docs: [doc],
+      currency: cur(r.currency),
+      amount: r23(r.net_cost),
+      recordIds: [r.record_id],
+      detail
+    });
+    const byPnr = !docs.length && want.size > 0 && soldByPnr(r.portal);
+    const held2 = docs.length ? docs.flatMap((k) => byDoc.get(k) ?? []) : byPnr ? sales.filter((t) => [...refs(t.pnr), ticketMatchKey(t.ticketNo || "")].some((p) => want.has(p))) : [];
+    if (held2.length) {
+      const others = charges.filter((x) => x.r !== r && (x.docs.some((k) => docs.includes(k)) || byPnr && refs(x.r.pnr).some((p) => want.has(p))));
+      const c0 = cur(held2[0].currency), total = held2.reduce((n, t) => n + (t.amount || 0), 0);
+      const theirs = [r, ...others.map((x) => x.r)].map((x) => cur(x.currency) === c0 ? x.net_cost : convertPeg(x.net_cost, cur(x.currency), c0));
+      if (held2.every((t) => cur(t.currency) === c0) && theirs.every((v) => v != null) && Math.abs(theirs.reduce((n, v) => n + v, 0) - total) <= Math.max(5, total * 0.03)) continue;
+      const again = others.some((x) => x.r.net_cost === r.net_cost && cur(x.r.currency) === cur(r.currency));
+      const doc = docs.find((k) => byDoc.has(k)) ?? pnr, reqs = [...new Set(held2.map((t) => (t.reqNum || "").trim()).filter((q) => q && q !== r.req_num))];
+      issue("SECOND_CHARGE", doc, `${amount} under ${doc}, and what we hold there (${held2.map((t) => `${fmt(t.amount || 0)} ${cur(t.currency)}`).join(" + ")}${reqs.length ? `, ${reqs.join(", ")}` : ""}) answers another row of theirs.${again ? " The other row has the same price." : ""}`);
+    } else if (!docs.length && !byPnr) {
+      issue("NO_TICKET_NUMBER", pnr || cell2 || r.record_id, `${amount} on a row whose ticket column ${/[A-Z0-9]/i.test(cell2) ? `reads "${cell2}"` : "is blank"}; nothing of ours${pnr ? ` on ${pnr}` : ""} can be it.`);
+    }
+  }
+  return out;
 }
 
 // src/server/airtableSync.ts
@@ -3901,7 +3984,7 @@ async function syncAirtable(env) {
           if (!data || data.length < 1e3) return all;
         }
       };
-      const sheet = (await page((f, t) => db.from("airtable_tickets").select('record_id, serials, pnr, status, req_num, net_cost, refund_amount, currency, issued_at, team_member, emd:sheet_row->>"EMD Number"').eq("deleted", false).order("record_id").range(f, t))).map((r) => ({
+      const sheet = (await page((f, t) => db.from("airtable_tickets").select('record_id, serials, pnr, status, req_num, net_cost, refund_amount, currency, issued_at, team_member, portal, ticket_cell, emd:sheet_row->>"EMD Number"').eq("deleted", false).order("record_id").range(f, t))).map((r) => ({
         ...r,
         serials: r.serials ?? [],
         pnr: r.pnr ?? "",
@@ -3931,7 +4014,7 @@ async function syncAirtable(env) {
       }));
       const voidNos = (await page((f, t) => db.from("void_tickets").select("ticket_no").order("ticket_no").range(f, t))).map((v) => v.ticket_no);
       const money4 = (n) => n.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-      const issues = sheetDataIssues(priceReview(sheet, ledger, { voided: voidNos, wholeFile: true }), sheet).filter((i) => i.kind !== "REFUND_NOT_IN_OURS");
+      const issues = [...sheetDataIssues(priceReview(sheet, ledger, { voided: voidNos, wholeFile: true }), sheet).filter((i) => i.kind !== "REFUND_NOT_IN_OURS"), ...chargesNotHeld(sheet, ledger)];
       const dataNotices = issues.map((i) => ({
         kind: "SHEET_DATA",
         dedupe_key: `DATA|${i.key}`,
@@ -4051,7 +4134,7 @@ async function syncAirtable(env) {
       if (openRefunds?.length) {
         const nos = [...new Set(openRefunds.map((n) => n.ticket_no))];
         const { data: lines } = await db.from("tickets").select("ticket_no, related_ticket, amount").lt("amount", 0).or([...nos.map((n) => `ticket_no.ilike.%${n}`), `related_ticket.in.(${nos.join(",")})`].join(","));
-        const credited = new Set((lines ?? []).flatMap((t) => [docKey(t.ticket_no), t.related_ticket ? docKey(t.related_ticket) : ""]));
+        const credited = refundedDocs(lines ?? []);
         const { data: still } = await db.from("airtable_tickets").select("serials, status").eq("deleted", false).overlaps("serials", nos);
         const refundedThere = new Set((still ?? []).filter((r) => /refund/i.test(r.status ?? "")).flatMap((r) => r.serials ?? []));
         const now2 = (/* @__PURE__ */ new Date()).toISOString();
@@ -4067,7 +4150,9 @@ async function syncAirtable(env) {
         const nos = [...new Set(waiting.map((w) => w.ticket_no).filter(Boolean))];
         const { data: arrived } = await db.from("tickets").select("ticket_no, amount").in("ticket_no", nos);
         const sold = new Set((arrived ?? []).filter((t) => Number(t.amount) > 0).map((t) => docKey(t.ticket_no)));
-        const credited = new Set((arrived ?? []).filter((t) => Number(t.amount) < 0).map((t) => docKey(t.ticket_no)));
+        const back = [...new Set(waiting.filter((w) => Number(w.amount) < 0 || /refund/i.test(w.transaction_type ?? "")).map((w) => w.ticket_no).filter(Boolean))];
+        const { data: applied } = back.length ? await db.from("tickets").select("ticket_no, related_ticket, amount").in("related_ticket", back).lt("amount", 0) : { data: [] };
+        const credited = refundedDocs([...arrived ?? [], ...applied ?? []]);
         const arrivedFor = (w) => Number(w.amount) < 0 ? credited.has(docKey(w.ticket_no)) : sold.has(docKey(w.ticket_no));
         const f3 = waiting.filter((w) => pnrVendorOfRow({ portal: w.their_portal }) && w.pnr);
         const f3Pnrs = [...new Set(f3.flatMap((w) => String(w.pnr).toUpperCase().split(/[|,/\s]+/).filter(Boolean)))];

@@ -265,6 +265,11 @@ scenario('30. Website purchase, PNR only, not held', [
   `,WEB002,Issued,REQ100,700,,,${D},,AL Website`,
 ], [], { NOT_IN_LEDGER: 1 }, (_rep, props) => check('proposed at its price', props.map(p => p.amount), [700]));
 
+// An Indian carrier sold on its own site: UAECO882's 795.00 sat unrecorded from 16 Nov 2026.
+scenario('30b. Air India Express, "---" for a number, not held', [
+  `---,AIX001,Issued,REQ100,795,,,${D},,Air India Express`,
+], [], { NOT_IN_LEDGER: 1, NO_TICKET_NUMBER: 0 });
+
 scenario('31. Bought in dollars, held in dirhams', [
   `065-5513059078,PNR001,Issued,REQ100,272.33,,,${D},,AL Website,USD`,
 ], [tkt({ source: 'Airline Website', amount: 1000, totalDoc: 1000, originalCurrency: 'USD', originalAmount: 272.33, fxRate: 3.6725 } as any)],

@@ -4,7 +4,7 @@
  *   npx tsx scripts/test-airtable.ts
  */
 import { sheetTime, toSheetRow, normalize, diffRecord, rowsToCsv, type AirtableTicketRow } from '../src/core/integrations/airtable';
-import { noticesFor, missingRefunds, refundProposals, splitRequests, voidsBilled, ledgerIndex, onePassenger, usableName, usableCabin } from '../src/core/integrations/airtableNotices';
+import { noticesFor, missingRefunds, refundedDocs, refundProposals, splitRequests, voidsBilled, ledgerIndex, onePassenger, usableName, usableCabin } from '../src/core/integrations/airtableNotices';
 import { parseTeamSheet } from '../src/core/parsers/teamSheet';
 import { teamFixes } from '../src/core/integrations/airtableFixes';
 import { requestsFor } from '../src/core/integrations/airtableRequests';
@@ -264,6 +264,16 @@ console.log('\n7. A refund added as a row of its own still reaches the bell');
   check('not for a ticket we hold only as a void',
         missingRefunds([r({ record_id: 'd', status: 'Cancelled/Refunded', created_at: '2026-11-16T11:47:00Z' })] as any,
           ledgerIndex([{ ...even, status: 'VOID' }])).length, 0);
+}
+
+console.log('\n10b. A waiting refund is answered by the application that names its ticket');
+{
+  /* 0079555403 refunds 5513427781: the bell's notice closed on it, To Review's
+     question did not, as it looked at the refund's own number only. */
+  const app = { ticket_no: '0079555403', related_ticket: '5513427781', amount: '-840' };
+  check('the ticket it names, and its own number', [...refundedDocs([app])].sort(), ['0079555403', '5513427781']);
+  check('a refund under the ticket itself', [...refundedDocs([{ ticket_no: '5513853719', related_ticket: null, amount: -1340 }])], ['5513853719']);
+  check('a sale naming a ticket is no refund of it', [...refundedDocs([{ ...app, amount: 840 }])], []);
 }
 
 console.log('\n11. Void on their sheet, billed in ours');
