@@ -123,8 +123,8 @@ export const NOT_HELD_FROM = '2026-09-30T21:00:00Z';
  * check has a heading for the row and so nobody was asked about them.
  *
  * Each charge is paired with one sale of ours: by its number first, the
- * nearest price first, then by its booking with a sale no row of theirs
- * names, the same price first. What is left is said when it is one of two:
+ * nearest price first, then by its booking: a sale at the same price, then
+ * one no row of theirs names. What is left is said when it is one of two:
  *
  *   NO_TICKET_NUMBER  "1pc" on UAEVP923, 370.00 for a bag (28 Dec 2026): the
  *                     check calls the row unreadable and stops there.
@@ -174,11 +174,14 @@ export function chargesNotHeld(rows: ProfitSheetRow[], ledger: Ticket[], from: s
     if (!used.has(t.id) && (taken.get(c.r.record_id) ?? 0) < c.docs.length) take(c.r, t);
 
   const named = new Set(live.flatMap(docsOf));
-  const free = sales.filter(t => !named.has(ticketMatchKey(t.ticketNo || '')));
+  /* At our own price a sale answers whatever it is called: a row reading "fz"
+     for a booking another row of theirs names (KSAML1857). At any other price,
+     only a sale none of their rows names. */
   for (const same of [true, false]) for (const { r } of charges) {
     if (taken.has(r.record_id)) continue;
     const want = new Set(refs(r.pnr));
-    const t = free.find(x => !used.has(x.id) && refs(x.pnr).some(p => want.has(p)) && (!same || gap(r, x) < 1));
+    const t = sales.find(x => !used.has(x.id) && refs(x.pnr).some(p => want.has(p))
+      && (same ? gap(r, x) < 1 : !named.has(ticketMatchKey(x.ticketNo || ''))));
     if (t) take(r, t);
   }
 

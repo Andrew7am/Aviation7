@@ -3623,11 +3623,10 @@ function chargesNotHeld(rows, ledger, from = NOT_HELD_FROM) {
   for (const { c, t } of pairs.sort((a, b) => a.rank - b.rank || a.off - b.off))
     if (!used.has(t.id) && (taken.get(c.r.record_id) ?? 0) < c.docs.length) take(c.r, t);
   const named = new Set(live.flatMap(docsOf));
-  const free = sales.filter((t) => !named.has(ticketMatchKey(t.ticketNo || "")));
   for (const same of [true, false]) for (const { r } of charges) {
     if (taken.has(r.record_id)) continue;
     const want = new Set(refs(r.pnr));
-    const t = free.find((x) => !used.has(x.id) && refs(x.pnr).some((p) => want.has(p)) && (!same || gap(r, x) < 1));
+    const t = sales.find((x) => !used.has(x.id) && refs(x.pnr).some((p) => want.has(p)) && (same ? gap(r, x) < 1 : !named.has(ticketMatchKey(x.ticketNo || ""))));
     if (t) take(r, t);
   }
   const since = Date.parse(from), out = [];

@@ -374,6 +374,9 @@ console.log('\n15c. A second charge under a number we hold once (UAECO854, 5 Nov
   const lcc = (o: Partial<ProfitSheetRow>) => web({ serials: [], ticket_cell: '---', portal: 'flydubai', ...o });
   check('a low-cost booking with no number: the second charge is said', said([lcc({}), lcc({ ...more, serials: [], ticket_cell: '---', portal: 'flydubai' })]), it);
   check('...and with nothing of ours on it, To Review asks', said([lcc({})], []), []);
+  check('...a row with no number is answered by our sale at its price, though another row names the booking',
+    said([lcc({ ticket_cell: 'fz', net_cost: 1070 }), lcc({ record_id: 'ch', net_cost: 170 }), web({ record_id: 'st', portal: 'flydubai', net_cost: 20 })],
+      [tk({ id: 'f', ticketNo: 'WEB111', pnr: 'WEB111', amount: 1070 }), tk({ id: 's', ticketNo: 'WEB111', pnr: 'WEB111', amount: 20 })]).map(x => x[2]), [170]);
 }
 
 console.log('\n16. A booking reference our books hold as the ticket (Riyadh Air, 30 Nov 2026)');
